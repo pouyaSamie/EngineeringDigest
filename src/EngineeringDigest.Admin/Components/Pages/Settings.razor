@@ -1,0 +1,166 @@
+@page "/settings"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Administrator")]
+@rendermode InteractiveServer
+@inject IApplicationSettingsService SettingsService
+@inject EngineeringDigest.Infrastructure.Settings.OperationalLoggingSettingsProvider LoggingSettingsProvider
+@inject ToastService Toast
+
+<PageHeader Title="Settings"
+            Eyebrow="Administration"
+            Description="Configure operational logging, retention cleanup, and Google administrator access.">
+    <Actions>
+        <button @onclick="SaveAsync" disabled="@saving">
+            @if (saving)
+            {
+                <span class="spinner"></span>
+                <span>Saving...</span>
+            }
+            else
+            {
+                <span>Save settings</span>
+            }
+        </button>
+    </Actions>
+</PageHeader>
+
+<section class="card">
+    <h2>Logging</h2>
+    <div class="form-grid">
+        <label>
+            <span>Minimum level</span>
+            <select @bind="minimumLevel">
+                @foreach (var level in levels)
+                {
+                    <option value="@level">@level</option>
+                }
+            </select>
+        </label>
+        <label>
+            <span>Retention days</span>
+            <input type="number" min="1" max="3650" @bind="retentionDays" />
+        </label>
+        <label>
+            <span>Cleanup interval hours</span>
+            <input type="number" min="1" max="720" @bind="cleanupIntervalHours" />
+        </label>
+        <label class="checkbox-row">
+            <input type="checkbox" @bind="cleanupEnabled" />
+            <span>Enable scheduled cleanup</span>
+        </label>
+    </div>
+</section>
+
+<section class="card">
+    <h2>Google authentication</h2>
+    <div class="form-grid">
+        <label>
+            <span>Allowed domains</span>
+            <textarea @bind="allowedDomainsText" placeholder="example.com&#10;engineering.local"></textarea>
+        </label>
+        <label>
+            <span>Administrator emails</span>
+            <textarea @bind="adminEmailsText" placeholder="admin@example.com"></textarea>
+        </label>
+        <label>
+            <span>Role assignments</span>
+            <textarea @bind="roleAssignmentsText" placeholder="reviewer@example.com=Reader,Reviewer&#10;publisher@example.com=Reader,Publisher"></textarea>
+        </label>
+    </div>
+</section>
+
+@code {
+    private readonly string[] levels = ["Debug", "Information", "Warning", "Error", "Fatal"];
+    private string minimumLevel = OperationalLoggingSettings.Defaults.MinimumLevel;
+    private int retentionDays = OperationalLoggingSettings.Defaults.RetentionDays;
+    private bool cleanupEnabled = OperationalLoggingSettings.Defaults.CleanupEnabled;
+    private int cleanupIntervalHours = OperationalLoggingSettings.Defaults.CleanupIntervalHours;
+    private string? allowedDomainsText;
+    private string? adminEmailsText;
+    private string? roleAssignmentsText;
+    private bool saving;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var logging = await LoggingSettingsProvider.GetAsync();
+        minimumLevel = levels.Contains(logging.MinimumLevel, StringComparer.OrdinalIgnoreCase) ? logging.MinimumLevel : OperationalLoggingSettings.Defaults.MinimumLevel;
+        retentionDays = logging.RetentionDays;
+        cleanupEnabled = logging.CleanupEnabled;
+        cleanupIntervalHours = logging.CleanupIntervalHours;
+        allowedDomainsText = string.Join(Environment.NewLine, await SettingsService.GetAsync(ApplicationSettingKeys.AuthenticationGoogleAllowedDomains, Array.Empty<string>()));
+        adminEmailsText = string.Join(Environment.NewLine, await SettingsService.GetAsync(ApplicationSettingKeys.AuthenticationGoogleAdminEmails, Array.Empty<string>()));
+        roleAssignmentsText = FormatAssignments(await SettingsService.GetAsync(ApplicationSettingKeys.AuthenticationGoogleRoleAssignments, new Dictionary<string, string[]>()));
+    }
+
+    private async Task SaveAsync()
+    {
+        saving = true;
+        try
+        {
+            var normalizedLevel = levels.FirstOrDefault(level => level.Equals(minimumLevel, StringComparison.OrdinalIgnoreCase)) ?? OperationalLoggingSettings.Defaults.MinimumLevel;
+            await SettingsService.SetAsync(ApplicationSettingKeys.LoggingMinimumLevel, normalizedLevel);
+            await SettingsService.SetAsync(ApplicationSettingKeys.LoggingRetentionDays, Math.Clamp(retentionDays, 1, 3650));
+            await SettingsService.SetAsync(ApplicationSettingKeys.LoggingCleanupEnabled, cleanupEnabled);
+            await SettingsService.SetAsync(ApplicationSettingKeys.LoggingCleanupIntervalHours, Math.Clamp(cleanupIntervalHours, 1, 720));
+            await SettingsService.SetAsync(ApplicationSettingKeys.AuthenticationGoogleAllowedDomains, ParseLines(allowedDomainsText));
+            await SettingsService.SetAsync(ApplicationSettingKeys.AuthenticationGoogleAdminEmails, ParseLines(adminEmailsText));
+            await SettingsService.SetAsync(ApplicationSettingKeys.AuthenticationGoogleRoleAssignments, ParseAssignments(roleAssignmentsText));
+
+            var updated = await LoggingSettingsProvider.GetAsync();
+            EngineeringDigest.Infrastructure.Operations.OperationalLoggingLevelSwitch.Switch.MinimumLevel = updated.MinimumLogEventLevel;
+            Toast.Success("Settings saved.");
+        }
+        catch (Exception ex)
+        {
+            Toast.Error($"Could not save settings: {ex.Message}");
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private static string[] ParseLines(string? value) =>
+        (value ?? string.Empty)
+            .Split([Environment.NewLine, "\n", "\r"], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(line => !string.IsNullOrWhiteSpace(line))
+            .Select(line => line.Trim().ToLowerInvariant())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+    private static Dictionary<string, string[]> ParseAssignments(string? value)
+    {
+        var result = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        foreach (var line in (value ?? string.Empty).Split([Environment.NewLine, "\n", "\r"], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var parts = line.Split('=', 2, StringSplitOptions.TrimEntries);
+            if (parts.Length != 2 || string.IsNullOrWhiteSpace(parts[0]))
+            {
+                continue;
+            }
+
+            var roles = parts[1]
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(NormalizeRole)
+                .Where(role => role is not null)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Select(role => role!)
+                .ToArray();
+            if (roles.Length > 0)
+            {
+                result[parts[0].Trim().ToLowerInvariant()] = roles;
+            }
+        }
+
+        return result;
+    }
+
+    private static string FormatAssignments(Dictionary<string, string[]> assignments) =>
+        string.Join(Environment.NewLine, assignments.OrderBy(x => x.Key).Select(x => $"{x.Key}={string.Join(',', x.Value)}"));
+
+    private static string? NormalizeRole(string role) =>
+        role.Equals("Reader", StringComparison.OrdinalIgnoreCase) ? "Reader" :
+        role.Equals("Reviewer", StringComparison.OrdinalIgnoreCase) ? "Reviewer" :
+        role.Equals("Publisher", StringComparison.OrdinalIgnoreCase) ? "Publisher" :
+        role.Equals("Administrator", StringComparison.OrdinalIgnoreCase) ? "Administrator" :
+        null;
+}

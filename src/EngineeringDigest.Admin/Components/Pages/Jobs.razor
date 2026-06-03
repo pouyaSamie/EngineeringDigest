@@ -1,0 +1,154 @@
+@page "/jobs"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Reader,Reviewer,Publisher,Administrator")]
+@rendermode InteractiveServer
+@inject EngineeringDigestDbContext Db
+@inject ToastService Toast
+@inject IJSRuntime Js
+
+<PageHeader Title="Processing Jobs"
+            Eyebrow="Operations"
+            Description="Track durable Wolverine workflow execution, failures, and cleanup state.">
+    <Actions>
+        <span class="status-badge">@jobs.Count job(s)</span>
+    </Actions>
+</PageHeader>
+
+@if (jobs.Count == 0)
+{
+    <EmptyState Icon="⚙️" Title="No jobs yet" Description="Discovery, extraction, generation, and publishing commands will appear here." />
+}
+else
+{
+    <DataTableToolbar SearchText="@jobSearch" SearchTextChanged="value => jobSearch = value" SearchPlaceholder="Search job type or failure">
+        <select @bind="jobStatusFilter" aria-label="Filter by job status">
+            <option value="">All statuses</option>
+            @foreach (var status in Enum.GetValues<ProcessingJobStatus>())
+            {
+                <option value="@status">@status</option>
+            }
+        </select>
+    </DataTableToolbar>
+
+    @if (FilteredJobs.Count == 0)
+    {
+        <EmptyState Title="No matching jobs" Description="Clear search or status filters to see more jobs." />
+    }
+    else
+    {
+        <DataTable>
+            <thead>
+                <tr>
+                    <th>Type</th>
+                    <th>Status</th>
+                    <th>Started</th>
+                    <th>Completed</th>
+                    <th>Duration</th>
+                    <th>Failure</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var job in FilteredJobs)
+                {
+                    var busy = _busy.Contains(job.Id);
+                    <tr>
+                        <td class="text-sm">@job.JobType</td>
+                        <td><StatusBadge Value="@job.Status" /></td>
+                        <td class="text-muted text-sm">@job.StartedAt.UtcDateTime.ToString("MMM d, HH:mm:ss")</td>
+                        <td class="text-muted text-sm">@job.CompletedAt?.UtcDateTime.ToString("MMM d, HH:mm:ss")</td>
+                        <td class="text-muted text-sm">
+                            @if (job.DurationMilliseconds.HasValue)
+                            {
+                                @($"{job.DurationMilliseconds:N0} ms")
+                            }
+                            else
+                            {
+                                <span class="text-muted">—</span>
+                            }
+                        </td>
+                        <td class="text-sm" style="color:var(--c-danger);max-width:280px;word-break:break-word">@job.FailureReason</td>
+                        <td>
+                            <ActionMenu>
+                                <AuthorizeView Roles="Administrator">
+                                    <button class="danger" @onclick="() => RemoveJob(job.Id)" disabled="@(busy || job.Status == ProcessingJobStatus.Running)">
+                                        @if (busy)
+                                        {
+                                            <span class="spinner"></span>
+                                        }
+                                        <span>Remove</span>
+                                    </button>
+                                </AuthorizeView>
+                            </ActionMenu>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </DataTable>
+    }
+}
+
+@code {
+    private List<EngineeringDigest.Domain.Entities.ProcessingJob> jobs = [];
+    private readonly HashSet<Guid> _busy = [];
+    private string? jobSearch;
+    private string? jobStatusFilter;
+
+    private List<EngineeringDigest.Domain.Entities.ProcessingJob> FilteredJobs => jobs
+        .Where(job => string.IsNullOrWhiteSpace(jobStatusFilter) || job.Status.ToString() == jobStatusFilter)
+        .Where(job => string.IsNullOrWhiteSpace(jobSearch)
+            || job.JobType.Contains(jobSearch, StringComparison.OrdinalIgnoreCase)
+            || (job.FailureReason?.Contains(jobSearch, StringComparison.OrdinalIgnoreCase) ?? false))
+        .ToList();
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        jobs = await Db.ProcessingJobs.AsNoTracking()
+            .OrderByDescending(x => x.StartedAt)
+            .Take(200)
+            .ToListAsync();
+    }
+
+    private async Task RemoveJob(Guid id)
+    {
+        if (!await Js.InvokeAsync<bool>("confirm", "Remove this completed job from the admin list?"))
+        {
+            return;
+        }
+
+        _busy.Add(id);
+        StateHasChanged();
+        try
+        {
+            var job = await Db.ProcessingJobs.FirstOrDefaultAsync(x => x.Id == id);
+            if (job is null)
+            {
+                Toast.Warning("Job was already removed.");
+                return;
+            }
+
+            if (job.Status == ProcessingJobStatus.Running)
+            {
+                Toast.Warning("Running jobs cannot be removed.");
+                return;
+            }
+
+            job.SoftDelete();
+            Db.AuditTrails.Add(new EngineeringDigest.Domain.Entities.AuditTrail
+            {
+                EntityName = "ProcessingJob",
+                EntityId = id,
+                Action = "Removed",
+                Actor = "admin-ui",
+                Details = "Soft-deleted processing job."
+            });
+
+            await Db.SaveChangesAsync();
+            await LoadAsync();
+            Toast.Warning("Job removed from admin list.");
+        }
+        catch (Exception ex) { Toast.Error($"Remove failed: {ex.Message}"); }
+        finally { _busy.Remove(id); StateHasChanged(); }
+    }
+}

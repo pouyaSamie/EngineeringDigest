@@ -1,0 +1,287 @@
+@page "/channels"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Administrator")]
+@rendermode InteractiveServer
+@inject EngineeringDigestDbContext Db
+@inject IYouTubeChannelSourceNormalizer Normalizer
+@inject ToastService Toast
+@inject IJSRuntime Js
+
+<PageHeader Title="YouTube Channels"
+            Eyebrow="Content Sources"
+            Description="Manage YouTube channels used by discovery. Sources can be channel URLs, handle URLs, RSS feed URLs, or raw channel IDs.">
+    <Actions>
+        <span class="status-badge">@channels.Count channel(s)</span>
+    </Actions>
+</PageHeader>
+
+<section class="card">
+    <h2>Add source</h2>
+    <div class="form-grid">
+        <label>
+            <span>Source</span>
+            <input @bind="newSource" placeholder="https://www.youtube.com/@@dotnet or UC..." />
+        </label>
+        <label>
+            <span>Name override</span>
+            <input @bind="newName" placeholder="Optional display name" />
+        </label>
+    </div>
+    <div class="toolbar-actions">
+        <button @onclick="AddChannel" disabled="@adding">
+            @if (adding)
+            {
+                <span class="spinner"></span>
+                <span>Adding...</span>
+            }
+            else
+            {
+                <span>Add channel</span>
+            }
+        </button>
+    </div>
+</section>
+
+@if (channels.Count == 0)
+{
+    <EmptyState Icon="▶" Title="No channels yet" Description="Add a YouTube source to start discovery." />
+}
+else
+{
+    <DataTableToolbar SearchText="@search" SearchTextChanged="value => search = value" SearchPlaceholder="Search channels, IDs, or feed URLs">
+        <select @bind="enabledFilter" aria-label="Filter by enabled state">
+            <option value="">All states</option>
+            <option value="enabled">Enabled</option>
+            <option value="disabled">Disabled</option>
+        </select>
+    </DataTableToolbar>
+
+    <DataTable>
+        <thead>
+            <tr>
+                <th>Name</th>
+                <th>YouTube ID</th>
+                <th>Videos</th>
+                <th>Last checked</th>
+                <th>State</th>
+                <th>Actions</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var channel in FilteredChannels)
+            {
+                var busy = busyChannels.Contains(channel.Id);
+                <tr>
+                    <td>
+                        <div class="cell-title">
+                            <span>@channel.Name</span>
+                            <span class="cell-subtitle">@channel.RssFeedUrl</span>
+                        </div>
+                    </td>
+                    <td class="text-muted text-sm">@channel.YouTubeChannelId</td>
+                    <td class="text-sm">@channel.VideoCount</td>
+                    <td class="text-muted text-sm">@(channel.LastCheckedAt?.UtcDateTime.ToString("MMM d, HH:mm") ?? "Never")</td>
+                    <td><StatusBadge Value="@(channel.IsEnabled ? "Enabled" : "Disabled")" /></td>
+                    <td>
+                        <ActionMenu>
+                            <button class="secondary" @onclick="() => ToggleChannel(channel.Id)" disabled="@busy">
+                                @if (busy)
+                                {
+                                    <span class="spinner"></span>
+                                }
+                                <span>@(channel.IsEnabled ? "Disable" : "Enable")</span>
+                            </button>
+                            <button class="danger" @onclick="() => RemoveChannel(channel.Id)" disabled="@busy">
+                                @if (busy)
+                                {
+                                    <span class="spinner"></span>
+                                }
+                                <span>Remove</span>
+                            </button>
+                        </ActionMenu>
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </DataTable>
+}
+
+@code {
+    private List<ChannelRow> channels = [];
+    private readonly HashSet<Guid> busyChannels = [];
+    private string? search;
+    private string? enabledFilter;
+    private string? newSource;
+    private string? newName;
+    private bool adding;
+
+    private List<ChannelRow> FilteredChannels => channels
+        .Where(channel => string.IsNullOrWhiteSpace(enabledFilter)
+            || (enabledFilter == "enabled" && channel.IsEnabled)
+            || (enabledFilter == "disabled" && !channel.IsEnabled))
+        .Where(channel => string.IsNullOrWhiteSpace(search)
+            || channel.Name.Contains(search, StringComparison.OrdinalIgnoreCase)
+            || channel.YouTubeChannelId.Contains(search, StringComparison.OrdinalIgnoreCase)
+            || channel.RssFeedUrl.Contains(search, StringComparison.OrdinalIgnoreCase))
+        .ToList();
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        channels = await Db.Channels.AsNoTracking()
+            .Select(channel => new ChannelRow(
+                channel.Id,
+                channel.Name,
+                channel.YouTubeChannelId,
+                channel.RssFeedUrl,
+                channel.IsEnabled,
+                channel.LastCheckedAt,
+                channel.Videos.Count))
+            .OrderBy(channel => channel.Name)
+            .ToListAsync();
+    }
+
+    private async Task AddChannel()
+    {
+        if (string.IsNullOrWhiteSpace(newSource))
+        {
+            Toast.Warning("Enter a YouTube source.");
+            return;
+        }
+
+        adding = true;
+        try
+        {
+            var normalized = await Normalizer.NormalizeAsync(newSource);
+            var existing = await Db.Channels.IgnoreQueryFilters()
+                .FirstOrDefaultAsync(channel => channel.YouTubeChannelId == normalized.YouTubeChannelId);
+            var displayName = string.IsNullOrWhiteSpace(newName) ? normalized.Name : newName.Trim();
+
+            if (existing is not null && !existing.IsDeleted)
+            {
+                Toast.Warning("This channel already exists.");
+                return;
+            }
+
+            EngineeringDigest.Domain.Entities.Channel channelEntity;
+            if (existing is not null)
+            {
+                existing.Name = displayName;
+                existing.RssFeedUrl = normalized.RssFeedUrl;
+                existing.IsDeleted = false;
+                existing.DeletedAt = null;
+                existing.IsEnabled = true;
+                channelEntity = existing;
+            }
+            else
+            {
+                channelEntity = new EngineeringDigest.Domain.Entities.Channel
+                {
+                    Name = displayName,
+                    YouTubeChannelId = normalized.YouTubeChannelId,
+                    RssFeedUrl = normalized.RssFeedUrl,
+                    IsEnabled = true
+                };
+                Db.Channels.Add(channelEntity);
+            }
+
+            Db.AuditTrails.Add(new EngineeringDigest.Domain.Entities.AuditTrail
+            {
+                EntityName = "Channel",
+                EntityId = channelEntity.Id,
+                Action = existing is null ? "Created" : "Restored",
+                Actor = "admin-ui",
+                Details = $"YouTubeChannelId={normalized.YouTubeChannelId}"
+            });
+
+            await Db.SaveChangesAsync();
+            newSource = null;
+            newName = null;
+            await LoadAsync();
+            Toast.Success("Channel source saved.");
+        }
+        catch (Exception ex)
+        {
+            Toast.Error($"Could not add channel: {ex.Message}");
+        }
+        finally
+        {
+            adding = false;
+        }
+    }
+
+    private async Task ToggleChannel(Guid id)
+    {
+        busyChannels.Add(id);
+        try
+        {
+            var channel = await Db.Channels.FirstOrDefaultAsync(x => x.Id == id);
+            if (channel is null)
+            {
+                Toast.Warning("Channel was already removed.");
+                return;
+            }
+
+            channel.IsEnabled = !channel.IsEnabled;
+            Db.AuditTrails.Add(new EngineeringDigest.Domain.Entities.AuditTrail
+            {
+                EntityName = "Channel",
+                EntityId = id,
+                Action = channel.IsEnabled ? "Enabled" : "Disabled",
+                Actor = "admin-ui",
+                Details = channel.Name
+            });
+            await Db.SaveChangesAsync();
+            await LoadAsync();
+        }
+        finally
+        {
+            busyChannels.Remove(id);
+        }
+    }
+
+    private async Task RemoveChannel(Guid id)
+    {
+        if (!await Js.InvokeAsync<bool>("confirm", "Remove this channel from discovery? Existing videos remain in the content pipeline."))
+        {
+            return;
+        }
+
+        busyChannels.Add(id);
+        try
+        {
+            var channel = await Db.Channels.FirstOrDefaultAsync(x => x.Id == id);
+            if (channel is null)
+            {
+                Toast.Warning("Channel was already removed.");
+                return;
+            }
+
+            channel.SoftDelete();
+            Db.AuditTrails.Add(new EngineeringDigest.Domain.Entities.AuditTrail
+            {
+                EntityName = "Channel",
+                EntityId = id,
+                Action = "Removed",
+                Actor = "admin-ui",
+                Details = channel.Name
+            });
+            await Db.SaveChangesAsync();
+            await LoadAsync();
+            Toast.Warning("Channel removed from discovery.");
+        }
+        finally
+        {
+            busyChannels.Remove(id);
+        }
+    }
+
+    private sealed record ChannelRow(
+        Guid Id,
+        string Name,
+        string YouTubeChannelId,
+        string RssFeedUrl,
+        bool IsEnabled,
+        DateTimeOffset? LastCheckedAt,
+        int VideoCount);
+}

@@ -1,0 +1,205 @@
+@page "/"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Reader,Reviewer,Publisher,Administrator")]
+@rendermode InteractiveServer
+@inject EngineeringDigestDbContext Db
+@inject IMessageBus Bus
+@inject ToastService Toast
+
+<PageHeader Title="Overview"
+            Eyebrow="Engineering Digest"
+            Description="Monitor the video-to-article pipeline, review operational health, and start discovery manually.">
+    <Actions>
+        <button @onclick="DiscoverNow" disabled="@_discovering">
+            @if (_discovering)
+            {
+                <span class="spinner"></span>
+                <span>Discovering...</span>
+            }
+            else
+            {
+                <span>Discover videos</span>
+            }
+        </button>
+    </Actions>
+</PageHeader>
+
+<div class="stat-grid">
+    <StatCard Label="Videos" Value="@videoCount.ToString("N0")" Description="Discovered YouTube videos in the workflow." />
+    <StatCard Label="Pending review" Value="@pendingCount.ToString("N0")" Description="Article drafts waiting for a human decision." />
+    <StatCard Label="Published" Value="@publishedCount.ToString("N0")" Description="Approved content delivered to Telegram." />
+    <StatCard Label="Failed jobs" Value="@failedJobCount.ToString("N0")" Description="Jobs that need investigation or a retry." />
+</div>
+
+<div class="split-grid">
+    <section class="panel">
+        <div class="panel__header">
+            <div class="panel__title">
+                <h2>Pipeline Summary</h2>
+                <p>Current distribution across the publishing workflow.</p>
+            </div>
+            <a class="btn secondary" href="/videos">View videos</a>
+        </div>
+        <DataTable>
+            <thead>
+                <tr>
+                    <th>Status</th>
+                    <th>Items</th>
+                    <th>Next action</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var row in pipelineRows)
+                {
+                    <tr>
+                        <td><StatusBadge Value="@row.Status" /></td>
+                        <td>@row.Count.ToString("N0")</td>
+                        <td class="text-muted">@NextAction(row.Status)</td>
+                    </tr>
+                }
+            </tbody>
+        </DataTable>
+    </section>
+
+    <section class="panel">
+        <div class="panel__header">
+            <div class="panel__title">
+                <h2>Quick Actions</h2>
+                <p>Manual controls for MVP operations.</p>
+            </div>
+        </div>
+        <div class="stack">
+            <a class="btn secondary" href="/articles">Review article queue</a>
+            <a class="btn secondary" href="/jobs">Inspect background jobs</a>
+            <a class="btn secondary" href="/knowledge">Search knowledge base</a>
+        </div>
+    </section>
+</div>
+
+<section class="panel">
+    <div class="panel__header">
+        <div class="panel__title">
+            <h2>Recent Activity</h2>
+            <p>Latest processing jobs and audit events.</p>
+        </div>
+    </div>
+
+    <div class="content-grid">
+        <div>
+            <h3>Jobs</h3>
+            @if (recentJobs.Count == 0)
+            {
+                <EmptyState Title="No jobs yet" Description="Run discovery to create the first processing job." />
+            }
+            else
+            {
+                <DataTable>
+                    <thead>
+                        <tr>
+                            <th>Type</th>
+                            <th>Status</th>
+                            <th>Started</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var job in recentJobs)
+                        {
+                            <tr>
+                                <td>@job.JobType</td>
+                                <td><StatusBadge Value="@job.Status" /></td>
+                                <td class="text-muted">@job.StartedAt.UtcDateTime.ToString("MMM d, HH:mm")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </DataTable>
+            }
+        </div>
+        <div>
+            <h3>Audit</h3>
+            @if (recentAudit.Count == 0)
+            {
+                <EmptyState Title="No audit events" Description="Review and publishing actions will appear here." />
+            }
+            else
+            {
+                <DataTable>
+                    <thead>
+                        <tr>
+                            <th>Action</th>
+                            <th>Actor</th>
+                            <th>When</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in recentAudit)
+                        {
+                            <tr>
+                                <td><StatusBadge Value="@item.Action" /></td>
+                                <td>@(item.Actor ?? "system")</td>
+                                <td class="text-muted">@item.OccurredAt.UtcDateTime.ToString("MMM d, HH:mm")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </DataTable>
+            }
+        </div>
+    </div>
+</section>
+
+@code {
+    private int videoCount;
+    private int pendingCount;
+    private int publishedCount;
+    private int failedJobCount;
+    private bool _discovering;
+    private List<PipelineRow> pipelineRows = [];
+    private List<EngineeringDigest.Domain.Entities.ProcessingJob> recentJobs = [];
+    private List<EngineeringDigest.Domain.Entities.AuditTrail> recentAudit = [];
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task DiscoverNow()
+    {
+        _discovering = true;
+        StateHasChanged();
+        await Task.Yield();
+        var before = videoCount;
+        try
+        {
+            await Bus.InvokeAsync(new EngineeringDigest.Application.Messaging.DiscoverVideos());
+            await LoadAsync();
+            var found = Math.Max(videoCount - before, 0);
+            Toast.Success(found > 0 ? $"Discovery complete: {found} new video(s) found." : "Discovery complete: no new videos.");
+        }
+        catch (Exception ex) { Toast.Error($"Discovery failed: {ex.Message}"); }
+        finally { _discovering = false; }
+    }
+
+    private async Task LoadAsync()
+    {
+        videoCount = await Db.Videos.CountAsync();
+        pendingCount = await Db.Articles.CountAsync(x => x.Status == ArticleStatus.PendingReview);
+        publishedCount = await Db.Articles.CountAsync(x => x.Status == ArticleStatus.Published);
+        failedJobCount = await Db.ProcessingJobs.CountAsync(x => x.Status == ProcessingJobStatus.Failed);
+        var pipeline = await Db.Videos.AsNoTracking()
+            .GroupBy(x => x.WorkflowStatus)
+            .Select(x => new { Status = x.Key, Count = x.Count() })
+            .OrderBy(x => x.Status)
+            .ToListAsync();
+        pipelineRows = pipeline.Select(x => new PipelineRow(x.Status, x.Count)).ToList();
+        recentJobs = await Db.ProcessingJobs.AsNoTracking().OrderByDescending(x => x.StartedAt).Take(6).ToListAsync();
+        recentAudit = await Db.AuditTrails.AsNoTracking().OrderByDescending(x => x.OccurredAt).Take(6).ToListAsync();
+    }
+
+    private static string NextAction(VideoWorkflowStatus status) => status switch
+    {
+        VideoWorkflowStatus.Discovered => "Extract transcript",
+        VideoWorkflowStatus.TranscriptReady => "Classify relevance",
+        VideoWorkflowStatus.Classified => "Generate article",
+        VideoWorkflowStatus.PendingReview => "Approve or reject",
+        VideoWorkflowStatus.Approved => "Publish manually",
+        VideoWorkflowStatus.Failed => "Inspect failure",
+        _ => "Monitor"
+    };
+
+    private sealed record PipelineRow(VideoWorkflowStatus Status, int Count);
+}

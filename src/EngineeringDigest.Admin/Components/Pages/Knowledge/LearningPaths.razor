@@ -1,0 +1,65 @@
+@page "/knowledge/learning-paths"
+@rendermode InteractiveServer
+@inject KnowledgeDbContext Db
+
+<PageHeader Title="Learning Paths"
+            Eyebrow="Knowledge"
+            Description="Curated paths assembled from indexed engineering articles.">
+    <Actions>
+        <a class="btn secondary" href="/knowledge">Search knowledge</a>
+    </Actions>
+</PageHeader>
+
+@if (paths.Count == 0)
+{
+    <EmptyState Title="No learning paths" Description="Learning paths will appear after knowledge assignment runs." />
+}
+else
+{
+    <DataTableToolbar SearchText="@pathSearch" SearchTextChanged="value => pathSearch = value" SearchPlaceholder="Search learning paths or articles" />
+
+    @if (FilteredPaths.Count == 0)
+    {
+        <EmptyState Title="No matching learning paths" Description="Clear search to see more curated paths." />
+    }
+    <div class="content-grid">
+        @foreach (var path in FilteredPaths)
+        {
+            <section class="panel">
+                <div class="panel__header">
+                    <div class="panel__title">
+                        <h2>@path.Name</h2>
+                        <p>@path.Description</p>
+                    </div>
+                    <StatusBadge Text="@($"{path.Articles.Count} articles")" />
+                </div>
+                <div class="stack">
+                    @foreach (var item in path.Articles.OrderBy(x => x.Order))
+                    {
+                        <p>@(item.Order). <a href="/knowledge/articles/@item.KnowledgeArticleId">@item.KnowledgeArticle?.Title</a></p>
+                    }
+                </div>
+            </section>
+        }
+    </div>
+}
+
+@code {
+    private List<EngineeringDigest.Domain.Knowledge.LearningPath> paths = [];
+    private string? pathSearch;
+
+    private List<EngineeringDigest.Domain.Knowledge.LearningPath> FilteredPaths => paths
+        .Where(path => string.IsNullOrWhiteSpace(pathSearch)
+            || path.Name.Contains(pathSearch, StringComparison.OrdinalIgnoreCase)
+            || (path.Description?.Contains(pathSearch, StringComparison.OrdinalIgnoreCase) ?? false)
+            || path.Articles.Any(item => item.KnowledgeArticle?.Title.Contains(pathSearch, StringComparison.OrdinalIgnoreCase) ?? false))
+        .ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        paths = await Db.LearningPaths.AsNoTracking()
+            .Include(x => x.Articles).ThenInclude(x => x.KnowledgeArticle)
+            .OrderBy(x => x.Name)
+            .ToListAsync();
+    }
+}

@@ -1,0 +1,321 @@
+@page "/videos"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Reader,Reviewer,Publisher,Administrator")]
+@rendermode InteractiveServer
+@inject EngineeringDigestDbContext Db
+@inject IMessageBus Bus
+@inject ToastService Toast
+@inject IJSRuntime Js
+
+<PageHeader Title="Videos"
+            Eyebrow="Content Pipeline"
+            Description="Search discovered videos, inspect transcript state, and move failed or discovered videos forward.">
+    <Actions>
+        <span class="status-badge">@videos.Count video(s)</span>
+    </Actions>
+</PageHeader>
+
+@if (videos.Count == 0)
+{
+    <EmptyState Icon="🎬" Title="No videos yet" Description="Use the Overview page to run discovery and populate this queue." />
+}
+else
+{
+    <DataTableToolbar SearchText="@videoSearch" SearchTextChanged="value => videoSearch = value" SearchPlaceholder="Search videos, YouTube IDs, or failures">
+        <select @bind="statusFilter" aria-label="Filter by video status">
+            <option value="">All statuses</option>
+            @foreach (var status in Enum.GetValues<VideoWorkflowStatus>())
+            {
+                <option value="@status">@status</option>
+            }
+        </select>
+    </DataTableToolbar>
+
+    @if (FilteredVideos.Count == 0)
+    {
+        <EmptyState Title="No matching videos" Description="Clear search or status filters to see more results." />
+    }
+    else
+    {
+        <DataTable>
+            <thead>
+                <tr>
+                    <th>Title</th>
+                    <th>YouTube ID</th>
+                    <th>Status</th>
+                    <th>Published</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var video in FilteredVideos)
+                {
+                    var busy = _busy.Contains(video.Id);
+                    <tr>
+                        <td>
+                            <div class="cell-title">
+                                <a href="@video.Url" target="_blank" rel="noopener">@video.Title</a>
+                                <span class="cell-subtitle">@video.Url</span>
+                            </div>
+                            @if (!string.IsNullOrWhiteSpace(video.Transcript))
+                            {
+                                <details class="row-details">
+                                    <summary>Transcript preview</summary>
+                                    <pre class="transcript-preview">@video.Transcript</pre>
+                                </details>
+                            }
+                        </td>
+                        <td class="text-muted text-sm">@video.YouTubeVideoId</td>
+                        <td>
+                            <StatusBadge Value="@video.WorkflowStatus" />
+                            @if (video.WorkflowStatus == VideoWorkflowStatus.Failed && !string.IsNullOrWhiteSpace(video.FailureReason))
+                            {
+                                <div class="failure-reason">@video.FailureReason</div>
+                            }
+                        </td>
+                        <td class="text-muted text-sm">@video.PublishedAt.UtcDateTime.ToString("MMM d, yyyy")</td>
+                        <td>
+                            <ActionMenu>
+                                @if (video.WorkflowStatus is VideoWorkflowStatus.Discovered or VideoWorkflowStatus.Failed)
+                                {
+                                    <button class="secondary" @onclick="() => Extract(video.Id)" disabled="@busy">
+                                        @if (busy)
+                                        {
+                                            <span class="spinner"></span>
+                                            <span>Working...</span>
+                                        }
+                                        else
+                                        {
+                                            <span>Extract transcript</span>
+                                        }
+                                    </button>
+                                }
+                                else
+                                {
+                                    <span class="text-muted text-sm">No action</span>
+                                }
+                                <AuthorizeView Roles="Administrator">
+                                    <button class="danger" @onclick="() => RemoveVideo(video.Id)" disabled="@busy">
+                                        @if (busy)
+                                        {
+                                            <span class="spinner"></span>
+                                        }
+                                        <span>Remove</span>
+                                    </button>
+                                </AuthorizeView>
+                            </ActionMenu>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </DataTable>
+    }
+}
+
+@code {
+    private List<EngineeringDigest.Domain.Entities.Video> videos = [];
+    private readonly HashSet<Guid> _busy = [];
+    private string? videoSearch;
+    private string? statusFilter;
+
+    private List<EngineeringDigest.Domain.Entities.Video> FilteredVideos => videos
+        .Where(video => string.IsNullOrWhiteSpace(statusFilter) || video.WorkflowStatus.ToString() == statusFilter)
+        .Where(video => string.IsNullOrWhiteSpace(videoSearch)
+            || video.Title.Contains(videoSearch, StringComparison.OrdinalIgnoreCase)
+            || video.YouTubeVideoId.Contains(videoSearch, StringComparison.OrdinalIgnoreCase)
+            || video.Url.Contains(videoSearch, StringComparison.OrdinalIgnoreCase)
+            || (video.FailureReason?.Contains(videoSearch, StringComparison.OrdinalIgnoreCase) ?? false))
+        .ToList();
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task Extract(Guid videoId)
+    {
+        _busy.Add(videoId);
+        StateHasChanged();
+        await Task.Yield(); // let Blazor render the spinner before the handler runs
+        try
+        {
+            // InvokeAsync runs the handler inline (bypasses durable outbox) so
+            // the video status is committed before LoadAsync runs.
+            await Bus.InvokeAsync(new EngineeringDigest.Application.Messaging.ExtractTranscript(videoId));
+            var outcome = await WaitForTranscriptOutcomeAsync(videoId, CancellationToken.None);
+            await LoadAsync();
+
+            if (outcome.Succeeded)
+            {
+                Toast.Success("Transcript extracted successfully.");
+            }
+            else if (!string.IsNullOrWhiteSpace(outcome.FailureReason))
+            {
+                Toast.Error($"Extraction failed: {outcome.FailureReason}");
+            }
+            else
+            {
+                Toast.Warning("Transcript extraction is still running. Check the Jobs page for progress.");
+            }
+        }
+        catch (Exception ex)
+        {
+            await LoadAsync();
+            var reason = await GetFailureReasonAsync(videoId, CancellationToken.None);
+            Toast.Error($"Extraction failed: {FirstNonEmpty(reason, ex.Message)}");
+        }
+        finally
+        {
+            _busy.Remove(videoId);
+            StateHasChanged();
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        videos = await Db.Videos.AsNoTracking()
+            .OrderByDescending(x => x.PublishedAt)
+            .Take(100)
+            .ToListAsync();
+        StateHasChanged();
+    }
+
+    private async Task RemoveVideo(Guid videoId)
+    {
+        if (!await Js.InvokeAsync<bool>("confirm", "Remove this video and its related article/jobs from the admin lists?"))
+        {
+            return;
+        }
+
+        _busy.Add(videoId);
+        StateHasChanged();
+
+        try
+        {
+            var video = await Db.Videos
+                .Include(x => x.Article)
+                    .ThenInclude(x => x!.Versions)
+                .FirstOrDefaultAsync(x => x.Id == videoId);
+
+            if (video is null)
+            {
+                Toast.Warning("Video was already removed.");
+                return;
+            }
+
+            video.SoftDelete();
+            video.Article?.SoftDelete();
+            if (video.Article is not null)
+            {
+                foreach (var version in video.Article.Versions)
+                {
+                    version.SoftDelete();
+                }
+            }
+
+            var articleId = video.Article?.Id;
+            var jobs = await Db.ProcessingJobs
+                .Where(x => x.VideoId == videoId || (articleId.HasValue && x.ArticleId == articleId.Value))
+                .ToListAsync();
+            foreach (var job in jobs)
+            {
+                job.SoftDelete();
+            }
+
+            Db.AuditTrails.Add(new EngineeringDigest.Domain.Entities.AuditTrail
+            {
+                EntityName = "Video",
+                EntityId = videoId,
+                Action = "Removed",
+                Actor = "admin-ui",
+                Details = "Soft-deleted video with related article, article versions, and jobs."
+            });
+
+            await Db.SaveChangesAsync();
+            await LoadAsync();
+            Toast.Warning("Video removed from admin lists.");
+        }
+        catch (Exception ex)
+        {
+            Toast.Error($"Remove failed: {ex.Message}");
+        }
+        finally
+        {
+            _busy.Remove(videoId);
+            StateHasChanged();
+        }
+    }
+
+    private async Task<TranscriptOutcome> WaitForTranscriptOutcomeAsync(Guid videoId, CancellationToken cancellationToken)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+
+        while (!linked.Token.IsCancellationRequested)
+        {
+            var outcome = await GetTranscriptOutcomeAsync(videoId, linked.Token);
+            if (outcome.IsFinal)
+            {
+                return outcome;
+            }
+
+            try
+            {
+                await timer.WaitForNextTickAsync(linked.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+        }
+
+        return new TranscriptOutcome(IsFinal: false, Succeeded: false, FailureReason: null);
+    }
+
+    private async Task<TranscriptOutcome> GetTranscriptOutcomeAsync(Guid videoId, CancellationToken cancellationToken)
+    {
+        var video = await Db.Videos.AsNoTracking()
+            .Where(x => x.Id == videoId)
+            .Select(x => new { x.WorkflowStatus, x.Transcript, x.FailureReason })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (video is null)
+        {
+            return new TranscriptOutcome(IsFinal: true, Succeeded: false, FailureReason: "Video no longer exists.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(video.Transcript)
+            || video.WorkflowStatus is VideoWorkflowStatus.TranscriptReady or VideoWorkflowStatus.Classified or VideoWorkflowStatus.PendingReview or VideoWorkflowStatus.Approved or VideoWorkflowStatus.Published)
+        {
+            return new TranscriptOutcome(IsFinal: true, Succeeded: true, FailureReason: null);
+        }
+
+        if (video.WorkflowStatus == VideoWorkflowStatus.Failed)
+        {
+            return new TranscriptOutcome(IsFinal: true, Succeeded: false, FailureReason: await GetFailureReasonAsync(videoId, cancellationToken) ?? video.FailureReason);
+        }
+
+        return new TranscriptOutcome(IsFinal: false, Succeeded: false, FailureReason: null);
+    }
+
+    private async Task<string?> GetFailureReasonAsync(Guid videoId, CancellationToken cancellationToken)
+    {
+        var jobReason = await Db.ProcessingJobs.AsNoTracking()
+            .Where(x => x.VideoId == videoId && x.JobType == nameof(EngineeringDigest.Application.Messaging.ExtractTranscript))
+            .OrderByDescending(x => x.StartedAt)
+            .Select(x => x.FailureReason)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (!string.IsNullOrWhiteSpace(jobReason))
+        {
+            return jobReason;
+        }
+
+        return await Db.Videos.AsNoTracking()
+            .Where(x => x.Id == videoId)
+            .Select(x => x.FailureReason)
+            .FirstOrDefaultAsync(cancellationToken);
+    }
+
+    private static string FirstNonEmpty(params string?[] values) =>
+        values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value)) ?? "Unknown error.";
+
+    private sealed record TranscriptOutcome(bool IsFinal, bool Succeeded, string? FailureReason);
+}

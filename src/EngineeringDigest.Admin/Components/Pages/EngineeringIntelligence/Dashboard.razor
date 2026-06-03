@@ -1,0 +1,145 @@
+@page "/engineering-intelligence"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Reader,Reviewer,Administrator")]
+@rendermode InteractiveServer
+@inject EngineeringDigestDbContext Db
+@inject IMessageBus Bus
+
+<PageHeader Title="Engineering Intelligence"
+            Eyebrow="AI Signals"
+            Description="Review trend, knowledge-gap, and technical-debt signals generated from approved knowledge.">
+    <Actions>
+        <a class="btn secondary" href="/engineering-intelligence/review">Review queue</a>
+    </Actions>
+</PageHeader>
+
+<div class="stat-grid">
+    <StatCard Label="Pending insights" Value="@pendingInsightCount.ToString("N0")" Description="Awaiting reviewer approval." />
+    <StatCard Label="Approved insights" Value="@approvedInsightCount.ToString("N0")" Description="Signals accepted by reviewers." />
+    <StatCard Label="Backlog suggestions" Value="@suggestedBacklogCount.ToString("N0")" Description="Suggested items waiting for review." />
+    <StatCard Label="Weekly reports" Value="@weeklyReportCount.ToString("N0")" Description="Generated engineering intelligence reports." />
+</div>
+
+<AuthorizeView Roles="Administrator">
+    <section class="panel">
+        <div class="panel__header">
+            <div class="panel__title">
+                <h2>Run Analysis</h2>
+                <p>Queue new background analysis jobs. Results appear in the review workflow.</p>
+            </div>
+        </div>
+        <ActionMenu>
+            <button @onclick="DetectTrendsAsync">Detect trends</button>
+            <button class="secondary" @onclick="DetectGapsAsync">Detect knowledge gaps</button>
+            <button class="secondary" @onclick="DetectDebtAsync">Detect technical debt</button>
+            <button class="secondary" @onclick="GenerateWeeklyReportAsync">Generate weekly report</button>
+        </ActionMenu>
+    </section>
+</AuthorizeView>
+
+<div class="split-grid">
+    <section class="panel">
+        <div class="panel__header">
+            <div class="panel__title">
+                <h2>Latest Insights</h2>
+                <p>Impact, confidence, and status from the latest generated signals.</p>
+            </div>
+        </div>
+        @if (latestInsights.Count == 0)
+        {
+            <EmptyState Title="No insights yet" Description="Run analysis to generate the first intelligence signals." />
+        }
+        else
+        {
+            <div class="stack">
+                @foreach (var insight in latestInsights)
+                {
+                    <article class="card">
+                        <div class="article-meta">
+                            <StatusBadge Value="@insight.Type" />
+                            <StatusBadge Value="@insight.Status" />
+                            <span>Impact @insight.ImpactScore.ToString("0.00")</span>
+                            <span>Confidence @insight.ConfidenceScore.ToString("0.00")</span>
+                        </div>
+                        <h3>@insight.Title</h3>
+                        <p class="text-muted">@insight.Summary</p>
+                    </article>
+                }
+            </div>
+        }
+    </section>
+
+    <section class="panel">
+        <div class="panel__header">
+            <div class="panel__title">
+                <h2>Weekly Reports</h2>
+                <p>Generated reports with trend, gap, and debt summaries.</p>
+            </div>
+        </div>
+        @if (reports.Count == 0)
+        {
+            <EmptyState Title="No reports yet" Description="Generate a weekly report after analysis jobs complete." />
+        }
+        else
+        {
+            @foreach (var report in reports)
+            {
+                <details>
+                    <summary>@report.Title</summary>
+                    <pre>@report.ContentMarkdown</pre>
+                </details>
+            }
+        }
+    </section>
+</div>
+
+@code {
+    private int pendingInsightCount;
+    private int approvedInsightCount;
+    private int suggestedBacklogCount;
+    private int weeklyReportCount;
+    private List<EngineeringInsight> latestInsights = [];
+    private List<WeeklyEngineeringIntelligenceReport> reports = [];
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task DetectTrendsAsync()
+    {
+        await Bus.PublishAsync(new EngineeringDigest.Application.Messaging.DetectTechnologyTrends());
+        await LoadAsync();
+    }
+
+    private async Task DetectGapsAsync()
+    {
+        await Bus.PublishAsync(new EngineeringDigest.Application.Messaging.DetectKnowledgeGaps());
+        await LoadAsync();
+    }
+
+    private async Task DetectDebtAsync()
+    {
+        await Bus.PublishAsync(new EngineeringDigest.Application.Messaging.DetectTechnicalDebtSignals());
+        await LoadAsync();
+    }
+
+    private async Task GenerateWeeklyReportAsync()
+    {
+        await Bus.PublishAsync(new EngineeringDigest.Application.Messaging.GenerateWeeklyEngineeringIntelligenceReport(WeekStart(DateTime.UtcNow)));
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        pendingInsightCount = await Db.EngineeringInsights.CountAsync(x => x.Status == EngineeringInsightStatus.PendingReview);
+        approvedInsightCount = await Db.EngineeringInsights.CountAsync(x => x.Status == EngineeringInsightStatus.Approved);
+        suggestedBacklogCount = await Db.SuggestedBacklogItems.CountAsync(x => x.Status == SuggestedBacklogItemStatus.Suggested);
+        weeklyReportCount = await Db.WeeklyEngineeringIntelligenceReports.CountAsync();
+        latestInsights = await Db.EngineeringInsights.AsNoTracking().OrderByDescending(x => x.CreatedAt).Take(10).ToListAsync();
+        reports = await Db.WeeklyEngineeringIntelligenceReports.AsNoTracking().OrderByDescending(x => x.WeekStart).Take(5).ToListAsync();
+    }
+
+    private static DateOnly WeekStart(DateTime utcNow)
+    {
+        var date = DateOnly.FromDateTime(utcNow);
+        var offset = ((int)date.DayOfWeek + 6) % 7;
+        return date.AddDays(-offset);
+    }
+}

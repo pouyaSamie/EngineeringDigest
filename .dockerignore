@@ -1,0 +1,39 @@
+# Build output — never needed in Docker context
+**/bin/
+**/obj/
+
+# Secrets
+.env
+
+# Git
+.git/
+.gitignore
+.github/
+
+# Node / Playwright
+node_modules/
+package-lock.json
+package.json
+playwright.config.*
+e2e/
+test-results/
+
+# Test projects — not needed for production images
+tests/
+
+# Documentation and scripts
+docs/
+scripts/
+*.md
+README*
+
+# Python service context — only relevant for the transcript-service build,
+# which uses its own sub-directory context and does not read this file.
+transcript-service/
+
+# Editor / IDE
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo

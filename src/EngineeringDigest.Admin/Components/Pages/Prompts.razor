@@ -1,0 +1,176 @@
+@page "/prompts"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Administrator")]
+@rendermode InteractiveServer
+@inject EngineeringDigestDbContext Db
+@inject ToastService Toast
+
+<PageHeader Title="Prompt Templates"
+            Eyebrow="Configuration"
+            Description="Manage versioned prompt templates. Create a new version instead of overwriting active production behavior.">
+    <Actions>
+        <button class="secondary" @onclick="StartNewPrompt">New prompt</button>
+    </Actions>
+</PageHeader>
+
+@if (editing is not null)
+{
+    <section class="panel">
+        <div class="panel__header">
+            <div class="panel__title">
+                <h2>@(editing.Id == Guid.Empty ? "New prompt" : $"Editing {editing.Kind} v{editing.Version}")</h2>
+                <p>Template variables are resolved by the workflow handler at generation time.</p>
+            </div>
+        </div>
+        <label>Name <input @bind="editing.Name" placeholder="Short descriptive name" /></label>
+        <label>Kind
+            <select @bind="editing.Kind">
+                @foreach (var kind in Enum.GetValues<PromptTemplateKind>())
+                {
+                    <option value="@kind">@kind</option>
+                }
+            </select>
+        </label>
+        <label>Version <input type="number" @bind="editing.Version" /></label>
+        <label class="checkbox-row">
+            <input type="checkbox" @bind="editing.IsActive" />
+            <span>Active (deactivates other versions of this kind on save)</span>
+        </label>
+        <label>Template
+            <textarea rows="18" @bind="editing.Template" class="mono-input"></textarea>
+        </label>
+        <div class="btn-group">
+            <button @onclick="Save" disabled="@_saving">
+                @if (_saving) { <span class="spinner"></span> <span>Saving...</span> } else { <span>Save</span> }
+            </button>
+            <button class="secondary" @onclick="NewVersion" disabled="@_saving">New version from current</button>
+        </div>
+    </section>
+}
+
+<DataTableToolbar SearchText="@promptSearch" SearchTextChanged="value => promptSearch = value" SearchPlaceholder="Search prompt names or templates">
+    <select @bind="promptKindFilter" aria-label="Filter by prompt kind">
+        <option value="">All kinds</option>
+        @foreach (var kind in Enum.GetValues<PromptTemplateKind>())
+        {
+            <option value="@kind">@kind</option>
+        }
+    </select>
+    <select @bind="promptStateFilter" aria-label="Filter by prompt status">
+        <option value="">All states</option>
+        <option value="active">Active</option>
+        <option value="inactive">Inactive</option>
+    </select>
+</DataTableToolbar>
+
+@if (FilteredPrompts.Count == 0)
+{
+    <EmptyState Title="No matching prompts" Description="Clear search or filters, or create a new prompt version." />
+}
+else
+{
+    <div class="content-grid">
+        @foreach (var prompt in FilteredPrompts)
+        {
+            <article class="panel">
+                <div class="panel__header">
+                    <div class="panel__title">
+                        <div class="article-meta">
+                            <StatusBadge Text="@(prompt.IsActive ? "Active" : "Inactive")" />
+                            <span>@prompt.Kind</span>
+                            <span>v@prompt.Version</span>
+                        </div>
+                        <h2>@prompt.Name</h2>
+                    </div>
+                    <ActionMenu>
+                        <button class="secondary" @onclick="() => Edit(prompt.Id)">Edit</button>
+                    </ActionMenu>
+                </div>
+                <details>
+                    <summary>View template</summary>
+                    <pre>@prompt.Template</pre>
+                </details>
+            </article>
+        }
+    </div>
+}
+
+@code {
+    private List<EngineeringDigest.Domain.Entities.PromptTemplate> prompts = [];
+    private EngineeringDigest.Domain.Entities.PromptTemplate? editing;
+    private bool _saving;
+    private string? promptSearch;
+    private string? promptKindFilter;
+    private string? promptStateFilter;
+
+    private List<EngineeringDigest.Domain.Entities.PromptTemplate> FilteredPrompts => prompts
+        .Where(prompt => string.IsNullOrWhiteSpace(promptKindFilter) || prompt.Kind.ToString() == promptKindFilter)
+        .Where(prompt => string.IsNullOrWhiteSpace(promptStateFilter)
+            || (promptStateFilter == "active" && prompt.IsActive)
+            || (promptStateFilter == "inactive" && !prompt.IsActive))
+        .Where(prompt => string.IsNullOrWhiteSpace(promptSearch)
+            || prompt.Name.Contains(promptSearch, StringComparison.OrdinalIgnoreCase)
+            || prompt.Template.Contains(promptSearch, StringComparison.OrdinalIgnoreCase)
+            || prompt.Kind.ToString().Contains(promptSearch, StringComparison.OrdinalIgnoreCase))
+        .ToList();
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        prompts = await Db.PromptTemplates.OrderBy(x => x.Kind).ThenByDescending(x => x.Version).ToListAsync();
+        editing ??= prompts.FirstOrDefault();
+    }
+
+    private async Task Edit(Guid id)
+    {
+        editing = await Db.PromptTemplates.FirstAsync(x => x.Id == id);
+    }
+
+    private void NewVersion()
+    {
+        if (editing is null) return;
+        editing = new EngineeringDigest.Domain.Entities.PromptTemplate
+        {
+            Kind = editing.Kind,
+            Name = editing.Name,
+            Version = prompts.Where(x => x.Kind == editing.Kind).Select(x => x.Version).DefaultIfEmpty(0).Max() + 1,
+            Template = editing.Template,
+            IsActive = false
+        };
+        Db.PromptTemplates.Add(editing);
+    }
+
+    private void StartNewPrompt()
+    {
+        editing = new EngineeringDigest.Domain.Entities.PromptTemplate
+        {
+            Kind = PromptTemplateKind.ArticleGeneration,
+            Name = "New prompt",
+            Version = 1,
+            Template = string.Empty,
+            IsActive = false
+        };
+        Db.PromptTemplates.Add(editing);
+    }
+
+    private async Task Save()
+    {
+        if (editing is null) return;
+        _saving = true;
+        try
+        {
+            if (editing.IsActive)
+            {
+                await Db.PromptTemplates
+                    .Where(x => x.Kind == editing.Kind && x.Id != editing.Id)
+                    .ExecuteUpdateAsync(x => x.SetProperty(p => p.IsActive, false));
+            }
+            await Db.SaveChangesAsync();
+            editing = null;
+            await LoadAsync();
+            Toast.Success("Prompt template saved.");
+        }
+        catch (Exception ex) { Toast.Error($"Save failed: {ex.Message}"); }
+        finally { _saving = false; }
+    }
+}

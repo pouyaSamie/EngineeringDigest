@@ -1,0 +1,68 @@
+@page "/knowledge/analytics"
+@rendermode InteractiveServer
+@inject KnowledgeDbContext Db
+
+<PageHeader Title="Knowledge Analytics"
+            Eyebrow="Knowledge"
+            Description="Usage, freshness, and topic distribution for indexed assets.">
+    <Actions>
+        <a class="btn secondary" href="/knowledge">Search knowledge</a>
+    </Actions>
+</PageHeader>
+
+<div class="content-grid">
+    <section class="panel">
+        <div class="panel__header"><div class="panel__title"><h2>Search Frequency</h2><p>Top queries from the knowledge search log.</p></div></div>
+        <div class="stack">
+            @foreach (var item in searchFrequency)
+            {
+                <p>@item.Query <span class="text-muted">@item.Count searches</span></p>
+            }
+        </div>
+    </section>
+    <section class="panel">
+        <div class="panel__header"><div class="panel__title"><h2>Most Viewed Articles</h2><p>Assets developers return to most often.</p></div></div>
+        <div class="stack">
+            @foreach (var article in mostViewed)
+            {
+                <p><a href="/knowledge/articles/@article.Id">@article.Title</a> <span class="text-muted">@article.ViewCount views · @article.UsefulCount useful</span></p>
+            }
+        </div>
+    </section>
+    <section class="panel">
+        <div class="panel__header"><div class="panel__title"><h2>Topic Popularity</h2><p>Indexed article count by category.</p></div></div>
+        <div class="stack">
+            @foreach (var topic in topicPopularity)
+            {
+                <p>@topic.Category <span class="text-muted">@topic.Count articles</span></p>
+            }
+        </div>
+    </section>
+</div>
+
+@code {
+    private List<SearchRow> searchFrequency = [];
+    private List<EngineeringDigest.Domain.Knowledge.KnowledgeArticle> mostViewed = [];
+    private List<TopicRow> topicPopularity = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        var searchRows = await Db.KnowledgeSearchLogs.AsNoTracking()
+            .GroupBy(x => x.Query)
+            .Select(x => new { Query = x.Key, Count = x.Count() })
+            .OrderByDescending(x => x.Count)
+            .Take(20)
+            .ToListAsync();
+        searchFrequency = searchRows.Select(x => new SearchRow(x.Query, x.Count)).ToList();
+        mostViewed = await Db.KnowledgeArticles.AsNoTracking().OrderByDescending(x => x.ViewCount).Take(20).ToListAsync();
+        var topicRows = await Db.KnowledgeArticles.AsNoTracking()
+            .GroupBy(x => x.Category!.Name)
+            .Select(x => new { Category = x.Key, Count = x.Count() })
+            .OrderByDescending(x => x.Count)
+            .ToListAsync();
+        topicPopularity = topicRows.Select(x => new TopicRow(x.Category, x.Count)).ToList();
+    }
+
+    private sealed record SearchRow(string Query, int Count);
+    private sealed record TopicRow(string Category, int Count);
+}

@@ -1,0 +1,38 @@
+@inject EngineeringDigest.Admin.Services.ToastService ToastService
+@implements IDisposable
+
+<div class="toast-container" aria-live="polite" aria-atomic="false">
+    @foreach (var toast in ToastService.Messages)
+    {
+        <div class="toast toast--@toast.Type.ToString().ToLower()" role="alert" @key="toast.Id">
+            <span class="toast__icon">@Icon(toast.Type)</span>
+            <span class="toast__message">@toast.Message</span>
+            <button class="toast__close" aria-label="Dismiss" @onclick="() => ToastService.Remove(toast.Id)">✕</button>
+        </div>
+    }
+</div>
+
+@code {
+    protected override void OnInitialized()
+    {
+        ToastService.OnChange += HandleChangeAsync;
+    }
+
+    private async Task HandleChangeAsync()
+    {
+        await InvokeAsync(StateHasChanged);
+    }
+
+    public void Dispose()
+    {
+        ToastService.OnChange -= HandleChangeAsync;
+    }
+
+    private static string Icon(EngineeringDigest.Admin.Services.ToastType type) => type switch
+    {
+        EngineeringDigest.Admin.Services.ToastType.Success => "✓",
+        EngineeringDigest.Admin.Services.ToastType.Error   => "✗",
+        EngineeringDigest.Admin.Services.ToastType.Warning => "⚠",
+        _                                                   => "ℹ"
+    };
+}

@@ -1,0 +1,70 @@
+@page "/knowledge"
+@rendermode InteractiveServer
+@inject IKnowledgeService KnowledgeService
+@inject KnowledgeDbContext KnowledgeDb
+
+<PageHeader Title="Knowledge"
+            Eyebrow="Indexed Assets"
+            Description="Search approved engineering articles, inspect freshness, and navigate reusable internal knowledge.">
+    <Actions>
+        <a class="btn secondary" href="/knowledge/ask">Ask</a>
+        <a class="btn secondary" href="/knowledge/learning-paths">Learning paths</a>
+        <a class="btn secondary" href="/knowledge/analytics">Analytics</a>
+    </Actions>
+</PageHeader>
+
+<section class="panel search-panel">
+    <input placeholder="Search internal engineering articles..." @bind="query" />
+    <label class="checkbox-row"><input type="checkbox" @bind="semantic" /> Semantic search</label>
+    <select @bind="categoryIdText">
+        <option value="">All categories</option>
+        @foreach (var category in categories)
+        {
+            <option value="@category.Id">@category.Name</option>
+        }
+    </select>
+    <button @onclick="SearchAsync">Search</button>
+</section>
+
+@if (results.Count == 0)
+{
+    <EmptyState Title="No knowledge results" Description="Try a broader query or switch between semantic and keyword search." />
+}
+else
+{
+    <div class="content-grid">
+        @foreach (var result in results)
+        {
+            <article class="panel">
+                <div class="article-meta">
+                    <StatusBadge Text="@result.Category" />
+                    <span>Relevance @result.RelevanceScore.ToString("0.00")</span>
+                    <span>@result.ViewCount views</span>
+                </div>
+                <h2><a href="/knowledge/articles/@result.Id">@result.Title</a></h2>
+                <p class="text-muted">@result.Summary</p>
+                <p class="text-sm text-muted">@string.Join(", ", result.Tags)</p>
+            </article>
+        }
+    </div>
+}
+
+@code {
+    private string? query;
+    private bool semantic = true;
+    private string? categoryIdText;
+    private List<EngineeringDigest.Domain.Knowledge.KnowledgeCategory> categories = [];
+    private IReadOnlyList<KnowledgeSearchResult> results = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        categories = await KnowledgeDb.KnowledgeCategories.AsNoTracking().OrderBy(x => x.Name).ToListAsync();
+        await SearchAsync();
+    }
+
+    private async Task SearchAsync()
+    {
+        var categoryId = Guid.TryParse(categoryIdText, out var parsed) ? parsed : null as Guid?;
+        results = await KnowledgeService.SearchAsync(new KnowledgeSearchRequest(query, semantic, categoryId, [], 25), CancellationToken.None);
+    }
+}

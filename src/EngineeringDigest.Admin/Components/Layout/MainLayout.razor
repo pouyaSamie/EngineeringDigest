@@ -1,0 +1,62 @@
+@inherits LayoutComponentBase
+
+<input id="shell-nav-toggle" class="shell-toggle" type="checkbox" />
+<div class="app-shell">
+    <label class="shell-scrim" for="shell-nav-toggle" aria-hidden="true"></label>
+
+    <aside class="sidebar" aria-label="Primary navigation">
+        <div class="sidebar__brand">
+            <a href="/" class="brand-mark" aria-label="Engineering Digest home">
+                <span class="brand-mark__glyph">ED</span>
+                <span>
+                    <strong>EngineeringDigest</strong>
+                    <small>Admin Console</small>
+                </span>
+            </a>
+        </div>
+
+        <nav class="sidebar__nav">
+            <div class="nav-section">
+                <span class="nav-section__label">Content</span>
+                <NavLink href="/" Match="NavLinkMatch.All">Overview</NavLink>
+                <NavLink href="/videos">Videos</NavLink>
+                <NavLink href="/articles">Articles</NavLink>
+                <NavLink href="/channels">Channels</NavLink>
+                <NavLink href="/knowledge">Knowledge</NavLink>
+            </div>
+            <div class="nav-section">
+                <span class="nav-section__label">Operations</span>
+                <NavLink href="/engineering-intelligence">Intelligence</NavLink>
+                <NavLink href="/jobs">Jobs</NavLink>
+                <NavLink href="/logs">Logs</NavLink>
+                <NavLink href="/prompts">Prompts</NavLink>
+                <NavLink href="/audit">Audit</NavLink>
+                <NavLink href="/settings">Settings</NavLink>
+            </div>
+        </nav>
+    </aside>
+
+    <div class="shell-main">
+        <header class="commandbar">
+            <label class="icon-button sidebar-trigger" for="shell-nav-toggle" aria-label="Open navigation">
+                <span></span>
+                <span></span>
+                <span></span>
+            </label>
+            <div class="commandbar__search">
+                <span aria-hidden="true">⌕</span>
+                <input placeholder="Search pages, jobs, videos..." aria-label="Global command search" />
+            </div>
+            <div class="commandbar__meta">
+                <span class="status-dot"></span>
+                <span>Manual publish mode</span>
+            </div>
+        </header>
+
+        <main class="content-shell">
+            @Body
+        </main>
+    </div>
+</div>
+
+<EngineeringDigest.Admin.Components.Shared.Toast />

@@ -1,0 +1,291 @@
+@page "/articles"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Reader,Reviewer,Publisher,Administrator")]
+@rendermode InteractiveServer
+@inject EngineeringDigestDbContext Db
+@inject IMessageBus Bus
+@inject EngineeringDigest.Application.Abstractions.ITelegramPublisher TelegramPublisher
+@inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider AuthStateProvider
+@inject ToastService Toast
+@inject IJSRuntime Js
+
+<PageHeader Title="Articles"
+            Eyebrow="Review Queue"
+            Description="Review generated Persian engineering articles, inspect quality signals, and manually approve or publish.">
+    <Actions>
+        <span class="status-badge">@articles.Count article(s)</span>
+    </Actions>
+</PageHeader>
+
+@if (articles.Count == 0)
+{
+    <EmptyState Icon="📄" Title="No articles yet" Description="Videos need transcripts, classification, and article generation before they appear here." />
+}
+
+@if (articles.Count > 0)
+{
+    <DataTableToolbar SearchText="@articleSearch" SearchTextChanged="value => articleSearch = value" SearchPlaceholder="Search articles, summaries, or source videos">
+        <select @bind="articleStatusFilter" aria-label="Filter by article status">
+            <option value="">All statuses</option>
+            @foreach (var status in Enum.GetValues<ArticleStatus>())
+            {
+                <option value="@status">@status</option>
+            }
+        </select>
+    </DataTableToolbar>
+
+    @if (FilteredArticles.Count == 0)
+    {
+        <EmptyState Title="No matching articles" Description="Clear search or status filters to see more articles." />
+    }
+}
+
+@foreach (var article in FilteredArticles)
+{
+    var busy = _busy.Contains(article.Id);
+    <article class="panel">
+        <div class="panel__header">
+            <div class="panel__title">
+                <div class="article-meta">
+                    <StatusBadge Value="@article.Status" />
+                    <span>@article.Video?.Title</span>
+                    <span class="sep">/</span>
+                    <span>@article.CreatedAt.UtcDateTime.ToString("MMM d, yyyy")</span>
+                    @if (article.PromptVersion > 0)
+                    {
+                        <span class="sep">/</span>
+                        <span>Prompt v@(article.PromptVersion)</span>
+                    }
+                </div>
+                <h2>@article.Title</h2>
+                <p>@article.Summary</p>
+            </div>
+            <ActionMenu>
+                <AuthorizeView Roles="Reviewer,Administrator">
+                    @if (article.Status == ArticleStatus.PendingReview)
+                    {
+                        <button class="success" @onclick="() => Approve(article.Id)" disabled="@busy">
+                            @if (busy) { <span class="spinner"></span> } <span>Approve</span>
+                        </button>
+                        <button class="danger" @onclick="() => Reject(article.Id)" disabled="@busy">
+                            @if (busy) { <span class="spinner"></span> } <span>Reject</span>
+                        </button>
+                    }
+                    <button class="secondary" @onclick="() => Regenerate(article.Id)" disabled="@busy">
+                        @if (busy) { <span class="spinner"></span> } <span>Regenerate</span>
+                    </button>
+                </AuthorizeView>
+                <AuthorizeView Roles="Publisher,Administrator">
+                    @if (article.Status == ArticleStatus.Approved)
+                    {
+                        <button @onclick="() => Publish(article.Id)" disabled="@busy">
+                            @if (busy) { <span class="spinner"></span> <span>Publishing...</span> } else { <span>Publish</span> }
+                        </button>
+                    }
+                </AuthorizeView>
+                <AuthorizeView Roles="Administrator">
+                    <button class="danger" @onclick="() => RemoveArticle(article.Id)" disabled="@busy">
+                        @if (busy) { <span class="spinner"></span> } <span>Remove</span>
+                    </button>
+                </AuthorizeView>
+            </ActionMenu>
+        </div>
+
+        <div class="score-grid">
+            @ScoreItem("Overall", article.QualityScore)
+            @ScoreItem("Tech Depth", article.TechnicalDepthScore)
+            @ScoreItem("Relevance", article.RelevanceScore)
+            @ScoreItem("Readability", article.ReadabilityScore)
+            @ScoreItem("Practical", article.PracticalValueScore)
+        </div>
+
+        <details>
+            <summary>Markdown preview</summary>
+            <pre>@article.ContentMarkdown</pre>
+        </details>
+        <details>
+            <summary>Telegram preview</summary>
+            <pre>@TelegramPublisher.CreatePreview(article.Title, article.ContentMarkdown)</pre>
+        </details>
+        @if (article.Versions.Count > 0)
+        {
+            <details>
+                <summary>Version history (@article.Versions.Count)</summary>
+                <div class="stack mt-1">
+                    @foreach (var v in article.Versions.OrderByDescending(x => x.VersionNumber))
+                    {
+                        <section class="card">
+                            <div class="article-meta">
+                                <strong>v@v.VersionNumber</strong>
+                                <span>Prompt v@(v.PromptVersion)</span>
+                                <span>@v.GeneratedAt.UtcDateTime.ToString("MMM d, yyyy HH:mm")</span>
+                                <span>Quality @(v.QualityScore?.ToString("0.00") ?? "n/a")</span>
+                            </div>
+                            <pre>@v.Content</pre>
+                        </section>
+                    }
+                </div>
+            </details>
+        }
+    </article>
+}
+
+@code {
+    private List<EngineeringDigest.Domain.Entities.Article> articles = [];
+    private readonly HashSet<Guid> _busy = [];
+    private string? articleSearch;
+    private string? articleStatusFilter;
+
+    private List<EngineeringDigest.Domain.Entities.Article> FilteredArticles => articles
+        .Where(article => string.IsNullOrWhiteSpace(articleStatusFilter) || article.Status.ToString() == articleStatusFilter)
+        .Where(article => string.IsNullOrWhiteSpace(articleSearch)
+            || article.Title.Contains(articleSearch, StringComparison.OrdinalIgnoreCase)
+            || (article.Summary?.Contains(articleSearch, StringComparison.OrdinalIgnoreCase) ?? false)
+            || (article.Video?.Title.Contains(articleSearch, StringComparison.OrdinalIgnoreCase) ?? false))
+        .ToList();
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task Approve(Guid id)
+    {
+        _busy.Add(id);
+        StateHasChanged();
+        await Task.Yield(); // let Blazor render the spinner before the handler runs
+        try
+        {
+            await Bus.InvokeAsync(new EngineeringDigest.Application.Messaging.ApproveArticle(id, await ActorAsync()));
+            await LoadAsync();
+            Toast.Success("Article approved.");
+        }
+        catch (Exception ex) { Toast.Error($"Approve failed: {ex.Message}"); }
+        finally { _busy.Remove(id); StateHasChanged(); }
+    }
+
+    private async Task Reject(Guid id)
+    {
+        _busy.Add(id);
+        StateHasChanged();
+        await Task.Yield();
+        try
+        {
+            await Bus.InvokeAsync(new EngineeringDigest.Application.Messaging.RejectArticle(id, await ActorAsync()));
+            await LoadAsync();
+            Toast.Warning("Article rejected.");
+        }
+        catch (Exception ex) { Toast.Error($"Reject failed: {ex.Message}"); }
+        finally { _busy.Remove(id); StateHasChanged(); }
+    }
+
+    private async Task Publish(Guid id)
+    {
+        _busy.Add(id);
+        StateHasChanged();
+        await Task.Yield();
+        try
+        {
+            await Bus.InvokeAsync(new EngineeringDigest.Application.Messaging.PublishArticle(id, await ActorAsync()));
+            await LoadAsync();
+            Toast.Success("Article published to Telegram.");
+        }
+        catch (Exception ex) { Toast.Error($"Publish failed: {ex.Message}"); }
+        finally { _busy.Remove(id); StateHasChanged(); }
+    }
+
+    private async Task Regenerate(Guid id)
+    {
+        var video = articles.FirstOrDefault(a => a.Id == id)?.Video;
+        if (video is not null && string.IsNullOrWhiteSpace(video.Transcript))
+        {
+            Toast.Warning("Cannot regenerate: this video has no transcript yet. Extract the transcript first.");
+            return;
+        }
+
+        _busy.Add(id);
+        StateHasChanged();
+        await Task.Yield();
+        try
+        {
+            await Bus.InvokeAsync(new EngineeringDigest.Application.Messaging.RegenerateArticle(id));
+            await LoadAsync();
+            Toast.Success("Article regenerated. New version added.");
+        }
+        catch (Exception ex) { Toast.Error($"Regenerate failed: {ex.Message}"); }
+        finally { _busy.Remove(id); StateHasChanged(); }
+    }
+
+    private async Task RemoveArticle(Guid id)
+    {
+        if (!await Js.InvokeAsync<bool>("confirm", "Remove this article and its versions from the admin lists?"))
+        {
+            return;
+        }
+
+        _busy.Add(id);
+        StateHasChanged();
+        try
+        {
+            var article = await Db.Articles
+                .Include(x => x.Versions)
+                .FirstOrDefaultAsync(x => x.Id == id);
+
+            if (article is null)
+            {
+                Toast.Warning("Article was already removed.");
+                return;
+            }
+
+            article.SoftDelete();
+            foreach (var version in article.Versions)
+            {
+                version.SoftDelete();
+            }
+
+            var jobs = await Db.ProcessingJobs.Where(x => x.ArticleId == id).ToListAsync();
+            foreach (var job in jobs)
+            {
+                job.SoftDelete();
+            }
+
+            Db.AuditTrails.Add(new EngineeringDigest.Domain.Entities.AuditTrail
+            {
+                EntityName = "Article",
+                EntityId = id,
+                Action = "Removed",
+                Actor = await ActorAsync(),
+                Details = "Soft-deleted article with article versions and article jobs."
+            });
+
+            await Db.SaveChangesAsync();
+            await LoadAsync();
+            Toast.Warning("Article removed from admin lists.");
+        }
+        catch (Exception ex) { Toast.Error($"Remove failed: {ex.Message}"); }
+        finally { _busy.Remove(id); StateHasChanged(); }
+    }
+
+    private async Task<string?> ActorAsync()
+    {
+        var state = await AuthStateProvider.GetAuthenticationStateAsync();
+        return state.User.Identity?.Name;
+    }
+
+    private async Task LoadAsync()
+    {
+        articles = await Db.Articles.AsNoTracking()
+            .Include(x => x.Video)
+            .Include(x => x.Versions)
+            .OrderByDescending(x => x.CreatedAt)
+            .Take(100)
+            .ToListAsync();
+        StateHasChanged();
+    }
+
+    private RenderFragment ScoreItem(string label, decimal? score) => __builder =>
+    {
+        var pct = (int)Math.Clamp((score ?? 0) * 10, 0, 100);
+        <div class="score-item">
+            <span class="score-item__label">@label</span>
+            <span class="score-item__value">@(score?.ToString("0.0") ?? "—")</span>
+            <div class="score-item__bar"><div class="score-item__fill" style="width:@pct%"></div></div>
+        </div>;
+    };
+}

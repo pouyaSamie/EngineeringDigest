@@ -1,0 +1,91 @@
+@page "/audit"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Administrator")]
+@rendermode InteractiveServer
+@inject EngineeringDigestDbContext Db
+
+<PageHeader Title="Audit Trail"
+            Eyebrow="Governance"
+            Description="Review manual actions, approvals, publishing events, and administrative cleanup.">
+    <Actions>
+        <span class="status-badge">@auditItems.Count event(s)</span>
+    </Actions>
+</PageHeader>
+
+@if (auditItems.Count == 0)
+{
+    <EmptyState Icon="📋" Title="No audit events yet" Description="Review and publishing actions will be recorded here." />
+}
+else
+{
+    <DataTableToolbar SearchText="@auditSearch" SearchTextChanged="value => auditSearch = value" SearchPlaceholder="Search actors, actions, entities, or details">
+        <select @bind="actionFilter" aria-label="Filter by audit action">
+            <option value="">All actions</option>
+            @foreach (var action in auditItems.Select(x => x.Action).Distinct().OrderBy(x => x))
+            {
+                <option value="@action">@action</option>
+            }
+        </select>
+        <input @bind="actorFilter" placeholder="Actor" aria-label="Filter by actor" />
+    </DataTableToolbar>
+
+    @if (FilteredAuditItems.Count == 0)
+    {
+        <EmptyState Title="No matching events" Description="Adjust actor, action, or search filters to inspect more events." />
+    }
+    else
+    {
+        <DataTable>
+            <thead>
+                <tr>
+                    <th>When</th>
+                    <th>Actor</th>
+                    <th>Entity</th>
+                    <th>Action</th>
+                    <th>Details</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var item in FilteredAuditItems)
+                {
+                    <tr>
+                        <td class="text-muted text-sm">@item.OccurredAt.UtcDateTime.ToString("MMM d, HH:mm:ss")</td>
+                        <td class="text-sm">@(item.Actor ?? "—")</td>
+                        <td class="text-sm">
+                            <span>@item.EntityName</span>
+                            <span class="text-muted" title="@item.EntityId.ToString()">&nbsp;@item.EntityId.ToString()[..8]…</span>
+                        </td>
+                        <td>
+                            <StatusBadge Value="@item.Action" />
+                        </td>
+                        <td class="text-muted text-sm">@(item.Details ?? "—")</td>
+                    </tr>
+                }
+            </tbody>
+        </DataTable>
+    }
+}
+
+@code {
+    private List<EngineeringDigest.Domain.Entities.AuditTrail> auditItems = [];
+    private string? auditSearch;
+    private string? actionFilter;
+    private string? actorFilter;
+
+    private List<EngineeringDigest.Domain.Entities.AuditTrail> FilteredAuditItems => auditItems
+        .Where(item => string.IsNullOrWhiteSpace(actionFilter) || item.Action == actionFilter)
+        .Where(item => string.IsNullOrWhiteSpace(actorFilter) || (item.Actor?.Contains(actorFilter, StringComparison.OrdinalIgnoreCase) ?? false))
+        .Where(item => string.IsNullOrWhiteSpace(auditSearch)
+            || item.Action.Contains(auditSearch, StringComparison.OrdinalIgnoreCase)
+            || item.EntityName.Contains(auditSearch, StringComparison.OrdinalIgnoreCase)
+            || (item.Actor?.Contains(auditSearch, StringComparison.OrdinalIgnoreCase) ?? false)
+            || (item.Details?.Contains(auditSearch, StringComparison.OrdinalIgnoreCase) ?? false))
+        .ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        auditItems = await Db.AuditTrails.AsNoTracking()
+            .OrderByDescending(x => x.OccurredAt)
+            .Take(200)
+            .ToListAsync();
+    }
+}

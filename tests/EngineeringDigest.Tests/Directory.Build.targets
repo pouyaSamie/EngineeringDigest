@@ -1,0 +1,4 @@
+<Project>
+  <Target Name="MsCoverageReferencedPathMaps" Condition="'$(MSBuildProjectName)' == 'EngineeringDigest.Tests'" />
+  <Target Name="ReferencedPathMaps" Condition="'$(MSBuildProjectName)' == 'EngineeringDigest.Tests'" />
+</Project>

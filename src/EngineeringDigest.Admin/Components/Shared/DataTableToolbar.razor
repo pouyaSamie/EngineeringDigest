@@ -1,0 +1,22 @@
+<div class="data-toolbar">
+    <div class="data-toolbar__search">
+        <span aria-hidden="true">⌕</span>
+        <input value="@SearchText" @oninput="OnSearchChanged" placeholder="@SearchPlaceholder" aria-label="@SearchPlaceholder" />
+    </div>
+    @if (ChildContent is not null)
+    {
+        <div class="data-toolbar__filters">
+            @ChildContent
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public string? SearchText { get; set; }
+    [Parameter] public EventCallback<string?> SearchTextChanged { get; set; }
+    [Parameter] public string SearchPlaceholder { get; set; } = "Search";
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private Task OnSearchChanged(ChangeEventArgs args) =>
+        SearchTextChanged.InvokeAsync(args.Value?.ToString());
+}

@@ -1,0 +1,49 @@
+@page "/knowledge/ask"
+@rendermode InteractiveServer
+@inject IRagService RagService
+
+<PageHeader Title="Ask Knowledge Base"
+            Eyebrow="RAG"
+            Description="Ask a focused engineering question and review confidence plus source articles.">
+    <Actions>
+        <a class="btn secondary" href="/knowledge">Search knowledge</a>
+    </Actions>
+</PageHeader>
+
+<section class="panel">
+    <textarea rows="4" placeholder="Ask a question about internal engineering articles..." @bind="question"></textarea>
+    <div class="btn-group">
+        <button @onclick="AskAsync">Ask</button>
+    </div>
+</section>
+
+@if (answer is not null)
+{
+    <section class="panel">
+        <div class="panel__header">
+            <div class="panel__title">
+                <h2>Answer</h2>
+                <p>Confidence @answer.ConfidenceScore.ToString("0.00")</p>
+            </div>
+            <StatusBadge Text="@ConfidenceLabel(answer.ConfidenceScore)" />
+        </div>
+        <pre>@answer.AnswerMarkdown</pre>
+        <h3 class="mt-2">Sources</h3>
+        @foreach (var source in answer.Sources)
+        {
+            <p><a href="/knowledge/articles/@source.ArticleId">@source.Title</a> <span class="text-muted">Relevance @source.RelevanceScore.ToString("0.00")</span></p>
+        }
+    </section>
+}
+
+@code {
+    private string question = string.Empty;
+    private RagAnswer? answer;
+
+    private async Task AskAsync()
+    {
+        answer = await RagService.AnswerAsync(question, CancellationToken.None);
+    }
+
+    private static string ConfidenceLabel(decimal score) => score >= .75m ? "High confidence" : score >= .45m ? "Medium confidence" : "Low confidence";
+}

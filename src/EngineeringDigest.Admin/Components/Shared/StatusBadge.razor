@@ -1,0 +1,12 @@
+<span class="status-badge status-badge--@CssToken">
+    @Text
+</span>
+
+@code {
+    [Parameter] public object? Value { get; set; }
+    [Parameter] public string? Text { get; set; }
+
+    private string CssToken => (Text ?? Value?.ToString() ?? "default")
+        .Replace(" ", string.Empty, StringComparison.Ordinal)
+        .Replace("_", string.Empty, StringComparison.Ordinal);
+}

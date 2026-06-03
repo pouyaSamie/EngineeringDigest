@@ -1,0 +1,138 @@
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-engineering_digest}
+      POSTGRES_USER: ${POSTGRES_USER:-engineering_digest}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8"
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  transcript-service:
+    build: ./transcript-service
+    restart: unless-stopped
+    ports:
+      - "8081:8081"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8081/health', timeout=3).read()\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  worker:
+    build:
+      context: .
+      dockerfile: src/EngineeringDigest.Worker/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      transcript-service:
+        condition: service_healthy
+    environment:
+      DOTNET_ENVIRONMENT: Docker
+      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-engineering_digest};Username=${POSTGRES_USER:-engineering_digest};Password=${POSTGRES_PASSWORD:-change-me};GSS Encryption Mode=Disable"
+      YouTube__Mode: ${YOUTUBE_MODE:-Real}
+      Transcript__Mode: ${TRANSCRIPT_MODE:-Fake}
+      Transcript__BaseUrl: http://transcript-service:8081
+      Llm__Mode: ${LLM_MODE:-Fake}
+      Llm__BaseUrl: ${LLM_BASE_URL:-https://api.openai.com/v1}
+      Llm__ApiKey: ${LLM_API_KEY:-}
+      Llm__Model: ${LLM_MODEL:-}
+      Embedding__Mode: ${EMBEDDING_MODE:-Fake}
+      Embedding__BaseUrl: ${EMBEDDING_BASE_URL:-https://api.openai.com/v1}
+      Embedding__ApiKey: ${EMBEDDING_API_KEY:-}
+      Embedding__Model: ${EMBEDDING_MODEL:-}
+      Embedding__Dimensions: ${EMBEDDING_DIMENSIONS:-1536}
+      Embedding__CloudflareAccountId: ${EMBEDDING_CLOUDFLARE_ACCOUNT_ID:-}
+      Embedding__CloudflareApiToken: ${EMBEDDING_CLOUDFLARE_API_TOKEN:-}
+      Telegram__Mode: ${TELEGRAM_MODE:-Fake}
+      Telegram__BotToken: ${TELEGRAM_BOT_TOKEN:-}
+      Telegram__ChatId: ${TELEGRAM_CHAT_ID:-}
+      AzureDevOps__Mode: ${AZURE_DEVOPS_MODE:-Fake}
+      AzureDevOps__EnableWorkItemCreation: ${AZURE_DEVOPS_ENABLE_WORK_ITEM_CREATION:-false}
+      AzureDevOps__OrganizationUrl: ${AZURE_DEVOPS_ORGANIZATION_URL:-}
+      AzureDevOps__Project: ${AZURE_DEVOPS_PROJECT:-}
+      AzureDevOps__PersonalAccessToken: ${AZURE_DEVOPS_PAT:-}
+      Authentication__Google__ClientId: ${GOOGLE_CLIENT_ID:-}
+      Authentication__Google__ClientSecret: ${GOOGLE_CLIENT_SECRET:-}
+      Authentication__Google__AdminEmails: ${GOOGLE_ADMIN_EMAILS:-}
+      Authentication__Google__AllowedDomains: ${GOOGLE_ALLOWED_DOMAINS:-}
+      Authentication__Google__RoleAssignments: ${GOOGLE_ROLE_ASSIGNMENTS:-}
+
+  admin-ui:
+    build:
+      context: .
+      dockerfile: src/EngineeringDigest.Admin/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      transcript-service:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Docker
+      DOTNET_ENVIRONMENT: Docker
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-engineering_digest};Username=${POSTGRES_USER:-engineering_digest};Password=${POSTGRES_PASSWORD:-change-me};GSS Encryption Mode=Disable"
+      YouTube__Mode: ${YOUTUBE_MODE:-Real}
+      Transcript__Mode: ${TRANSCRIPT_MODE:-Fake}
+      Transcript__BaseUrl: http://transcript-service:8081
+      Llm__Mode: ${LLM_MODE:-Fake}
+      Llm__BaseUrl: ${LLM_BASE_URL:-https://api.openai.com/v1}
+      Llm__ApiKey: ${LLM_API_KEY:-}
+      Llm__Model: ${LLM_MODEL:-}
+      Embedding__Mode: ${EMBEDDING_MODE:-Fake}
+      Embedding__BaseUrl: ${EMBEDDING_BASE_URL:-https://api.openai.com/v1}
+      Embedding__ApiKey: ${EMBEDDING_API_KEY:-}
+      Embedding__Model: ${EMBEDDING_MODEL:-}
+      Embedding__Dimensions: ${EMBEDDING_DIMENSIONS:-1536}
+      Embedding__CloudflareAccountId: ${EMBEDDING_CLOUDFLARE_ACCOUNT_ID:-}
+      Embedding__CloudflareApiToken: ${EMBEDDING_CLOUDFLARE_API_TOKEN:-}
+      Telegram__Mode: ${TELEGRAM_MODE:-Fake}
+      Telegram__BotToken: ${TELEGRAM_BOT_TOKEN:-}
+      Telegram__ChatId: ${TELEGRAM_CHAT_ID:-}
+      AzureDevOps__Mode: ${AZURE_DEVOPS_MODE:-Fake}
+      AzureDevOps__EnableWorkItemCreation: ${AZURE_DEVOPS_ENABLE_WORK_ITEM_CREATION:-false}
+      AzureDevOps__OrganizationUrl: ${AZURE_DEVOPS_ORGANIZATION_URL:-}
+      AzureDevOps__Project: ${AZURE_DEVOPS_PROJECT:-}
+      AzureDevOps__PersonalAccessToken: ${AZURE_DEVOPS_PAT:-}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    restart: unless-stopped
+    profiles: ["tools"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "5050:80"
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:-admin@example.com}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD:-change-me}
+    volumes:
+      - pgadmin-data:/var/lib/pgadmin
+
+volumes:
+  postgres-data:
+  pgadmin-data:

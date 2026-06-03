@@ -1,0 +1,192 @@
+@page "/engineering-intelligence/review"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Reviewer,Administrator")]
+@rendermode InteractiveServer
+@inject EngineeringDigestDbContext Db
+@inject IMessageBus Bus
+@inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider AuthStateProvider
+@inject Microsoft.Extensions.Options.IOptions<AzureDevOpsOptions> AzureDevOps
+
+<PageHeader Title="Intelligence Review"
+            Eyebrow="Workflow"
+            Description="Approve or reject generated insights and suggested backlog items before they influence the engineering roadmap.">
+    <Actions>
+        <a class="btn secondary" href="/engineering-intelligence">Dashboard</a>
+    </Actions>
+</PageHeader>
+
+<section class="panel">
+    <div class="panel__header">
+        <div class="panel__title">
+            <h2>Pending Insights</h2>
+            <p>Confidence and impact should guide the next best reviewer action.</p>
+        </div>
+        <StatusBadge Text="@($"{pendingInsights.Count} pending")" />
+    </div>
+    <DataTableToolbar SearchText="@insightSearch" SearchTextChanged="value => insightSearch = value" SearchPlaceholder="Search pending insights" />
+    @if (pendingInsights.Count == 0)
+    {
+        <EmptyState Title="No pending insights" Description="Run analysis from the dashboard to populate this queue." />
+    }
+    else if (FilteredPendingInsights.Count == 0)
+    {
+        <EmptyState Title="No matching insights" Description="Clear search to see more pending insight cards." />
+    }
+    else
+    {
+        <div class="content-grid">
+            @foreach (var insight in FilteredPendingInsights)
+            {
+                <article class="card">
+                    <div class="article-meta">
+                        <StatusBadge Value="@insight.Type" />
+                        <span>Severity @insight.SeverityScore.ToString("0.00")</span>
+                        <span>Confidence @insight.ConfidenceScore.ToString("0.00")</span>
+                        <span>Impact @insight.ImpactScore.ToString("0.00")</span>
+                    </div>
+                    <h3>@insight.Title</h3>
+                    <p class="text-muted">@insight.Summary</p>
+                    <details>
+                        <summary>Recommendation</summary>
+                        <pre>@insight.Recommendation</pre>
+                    </details>
+                    <ActionMenu>
+                        <button @onclick="() => ReviewInsightAsync(insight.Id, true)">Approve</button>
+                        <button class="danger" @onclick="() => ReviewInsightAsync(insight.Id, false)">Reject</button>
+                    </ActionMenu>
+                </article>
+            }
+        </div>
+    }
+</section>
+
+<section class="panel">
+    <div class="panel__header">
+        <div class="panel__title">
+            <h2>Backlog Suggestions</h2>
+            <p>Review suggested work items before export to Azure DevOps.</p>
+        </div>
+        <StatusBadge Text="@($"{backlogItems.Count} items")" />
+    </div>
+    <DataTableToolbar SearchText="@backlogSearch" SearchTextChanged="value => backlogSearch = value" SearchPlaceholder="Search backlog suggestions">
+        <select @bind="backlogStatusFilter" aria-label="Filter backlog status">
+            <option value="">All statuses</option>
+            @foreach (var status in Enum.GetValues<SuggestedBacklogItemStatus>())
+            {
+                <option value="@status">@status</option>
+            }
+        </select>
+    </DataTableToolbar>
+    @if (backlogItems.Count == 0)
+    {
+        <EmptyState Title="No backlog suggestions" Description="Approved insights can produce suggested backlog items." />
+    }
+    else if (FilteredBacklogItems.Count == 0)
+    {
+        <EmptyState Title="No matching backlog items" Description="Clear search or status filters to see more suggestions." />
+    }
+    else
+    {
+        <div class="content-grid">
+            @foreach (var item in FilteredBacklogItems)
+            {
+                <article class="card">
+                    <div class="article-meta">
+                        <StatusBadge Value="@item.Status" />
+                        <span>@item.Priority priority</span>
+                        <span>@(item.EngineeringInsight?.Title ?? "No insight")</span>
+                    </div>
+                    <h3>@item.Title</h3>
+                    <p class="text-muted">@item.Description</p>
+                    <details>
+                        <summary>Acceptance criteria</summary>
+                        <pre>@item.AcceptanceCriteria</pre>
+                    </details>
+                    <ActionMenu>
+                        @if (item.Status == SuggestedBacklogItemStatus.Suggested)
+                        {
+                            <button @onclick="() => ReviewBacklogAsync(item.Id, true)">Approve</button>
+                            <button class="danger" @onclick="() => ReviewBacklogAsync(item.Id, false)">Reject</button>
+                        }
+                        @if (item.Status == SuggestedBacklogItemStatus.Approved)
+                        {
+                            <button disabled="@(!AzureDevOps.Value.EnableWorkItemCreation)" @onclick="() => CreateWorkItemAsync(item.Id)">Create work item</button>
+                            @if (!AzureDevOps.Value.EnableWorkItemCreation)
+                            {
+                                <StatusBadge Text="Azure DevOps disabled" />
+                            }
+                        }
+                    </ActionMenu>
+                    @if (!string.IsNullOrWhiteSpace(item.ExternalWorkItemId))
+                    {
+                        <p class="text-sm text-muted">External work item: @item.ExternalWorkItemId</p>
+                    }
+                </article>
+            }
+        </div>
+    }
+</section>
+
+@code {
+    private List<EngineeringInsight> pendingInsights = [];
+    private List<SuggestedBacklogItem> backlogItems = [];
+    private string? insightSearch;
+    private string? backlogSearch;
+    private string? backlogStatusFilter;
+
+    private List<EngineeringInsight> FilteredPendingInsights => pendingInsights
+        .Where(insight => string.IsNullOrWhiteSpace(insightSearch)
+            || insight.Title.Contains(insightSearch, StringComparison.OrdinalIgnoreCase)
+            || insight.Summary.Contains(insightSearch, StringComparison.OrdinalIgnoreCase)
+            || insight.Type.ToString().Contains(insightSearch, StringComparison.OrdinalIgnoreCase))
+        .ToList();
+
+    private List<SuggestedBacklogItem> FilteredBacklogItems => backlogItems
+        .Where(item => string.IsNullOrWhiteSpace(backlogStatusFilter) || item.Status.ToString() == backlogStatusFilter)
+        .Where(item => string.IsNullOrWhiteSpace(backlogSearch)
+            || item.Title.Contains(backlogSearch, StringComparison.OrdinalIgnoreCase)
+            || item.Description.Contains(backlogSearch, StringComparison.OrdinalIgnoreCase)
+            || (item.EngineeringInsight?.Title.Contains(backlogSearch, StringComparison.OrdinalIgnoreCase) ?? false))
+        .ToList();
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task ReviewInsightAsync(Guid insightId, bool approved)
+    {
+        await Bus.PublishAsync(new EngineeringDigest.Application.Messaging.ReviewEngineeringInsight(insightId, approved, await ActorAsync()));
+        await LoadAsync();
+    }
+
+    private async Task ReviewBacklogAsync(Guid backlogItemId, bool approved)
+    {
+        await Bus.PublishAsync(new EngineeringDigest.Application.Messaging.ReviewSuggestedBacklogItem(backlogItemId, approved, await ActorAsync()));
+        await LoadAsync();
+    }
+
+    private async Task CreateWorkItemAsync(Guid backlogItemId)
+    {
+        await Bus.PublishAsync(new EngineeringDigest.Application.Messaging.CreateApprovedBacklogItemInAzureDevOps(backlogItemId, await ActorAsync()));
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        pendingInsights = await Db.EngineeringInsights.AsNoTracking()
+            .Where(x => x.Status == EngineeringInsightStatus.PendingReview)
+            .OrderByDescending(x => x.ImpactScore)
+            .ThenByDescending(x => x.CreatedAt)
+            .Take(100)
+            .ToListAsync();
+        backlogItems = await Db.SuggestedBacklogItems.AsNoTracking()
+            .Include(x => x.EngineeringInsight)
+            .Where(x => x.Status == SuggestedBacklogItemStatus.Suggested || x.Status == SuggestedBacklogItemStatus.Approved)
+            .OrderByDescending(x => x.CreatedAt)
+            .Take(100)
+            .ToListAsync();
+    }
+
+    private async Task<string?> ActorAsync()
+    {
+        var state = await AuthStateProvider.GetAuthenticationStateAsync();
+        return state.User.Identity?.Name;
+    }
+}

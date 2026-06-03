@@ -1,0 +1,9 @@
+<div class="data-table">
+    <table>
+        @ChildContent
+    </table>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public RenderFragment ChildContent { get; set; } = default!;
+}

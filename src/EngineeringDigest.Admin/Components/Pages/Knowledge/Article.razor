@@ -1,0 +1,88 @@
+@page "/knowledge/articles/{Id:guid}"
+@rendermode InteractiveServer
+@inject KnowledgeDbContext Db
+
+@if (article is null)
+{
+    <ErrorState Title="Article not found" Message="The knowledge article may have been removed or not indexed yet." />
+}
+else
+{
+    <PageHeader Title="@article.Title"
+                Eyebrow="Knowledge Article"
+                Description="@article.Summary">
+        <Actions>
+            <a class="btn secondary" href="/knowledge">Back to search</a>
+        </Actions>
+    </PageHeader>
+
+    <div class="split-grid">
+        <article class="panel">
+            <div class="article-meta">
+                <StatusBadge Text="@(article.Category?.Name ?? "Uncategorized")" />
+                <span>Version @article.Version</span>
+                <span>@article.ViewCount views</span>
+            </div>
+            <pre class="markdown-body mt-2">@article.BodyMarkdown</pre>
+        </article>
+
+        <div class="stack">
+            <section class="panel">
+                <div class="panel__title">
+                    <h2>Freshness</h2>
+                    <p>Created @article.CreatedAt.UtcDateTime.ToString("MMM d, yyyy")</p>
+                    <p>Updated @(article.UpdatedAt?.UtcDateTime.ToString("MMM d, yyyy") ?? "not updated")</p>
+                    <p>Embeddings @(article.EmbeddingsUpdatedAt?.UtcDateTime.ToString("MMM d, yyyy") ?? "not generated")</p>
+                </div>
+            </section>
+
+            <section class="panel">
+                <h2>Quality</h2>
+                <div class="score-grid">
+                    @Quality("Depth", article.QualityTechnicalDepth)
+                    @Quality("Clarity", article.QualityClarity)
+                    @Quality("Relevance", article.QualityRelevance)
+                    @Quality("Practical", article.QualityPracticalValue)
+                </div>
+            </section>
+
+            <section class="panel">
+                <h2>Related Articles</h2>
+                <div class="stack mt-1">
+                    @foreach (var relation in article.RelatedArticles.OrderByDescending(x => x.Score))
+                    {
+                        <p><a href="/knowledge/articles/@relation.RelatedArticleId">@relation.RelatedArticle?.Title</a> <span class="text-muted">@relation.Score.ToString("0.00") · @relation.Reason</span></p>
+                    }
+                </div>
+            </section>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public Guid Id { get; set; }
+    private EngineeringDigest.Domain.Knowledge.KnowledgeArticle? article;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        article = await Db.KnowledgeArticles
+            .Include(x => x.Category)
+            .Include(x => x.RelatedArticles).ThenInclude(x => x.RelatedArticle)
+            .FirstOrDefaultAsync(x => x.Id == Id);
+        if (article is not null)
+        {
+            article.ViewCount++;
+            await Db.SaveChangesAsync();
+        }
+    }
+
+    private RenderFragment Quality(string label, decimal? score) => __builder =>
+    {
+        var pct = (int)Math.Clamp((score ?? 0) * 100, 0, 100);
+        <div class="score-item">
+            <span class="score-item__label">@label</span>
+            <span class="score-item__value">@(score?.ToString("0.00") ?? "n/a")</span>
+            <div class="score-item__bar"><div class="score-item__fill" style="width:@pct%"></div></div>
+        </div>;
+    };
+}

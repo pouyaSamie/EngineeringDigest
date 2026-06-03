@@ -1,0 +1,180 @@
+@page "/logs"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Administrator")]
+@rendermode InteractiveServer
+@inject EngineeringDigestDbContext Db
+@inject IOperationalLogMaintenanceService LogMaintenance
+@inject EngineeringDigest.Infrastructure.Settings.OperationalLoggingSettingsProvider LoggingSettings
+@inject ToastService Toast
+@inject IJSRuntime Js
+
+<PageHeader Title="Operational Logs"
+            Eyebrow="Operations"
+            Description="Inspect structured application and worker events with expandable details.">
+    <Actions>
+        <span class="status-badge">@logs.Count log(s)</span>
+    </Actions>
+</PageHeader>
+
+<DataTableToolbar SearchText="@search" SearchTextChanged="value => search = value" SearchPlaceholder="Search messages, sources, correlation IDs, or exceptions">
+    <select @bind="levelFilter" aria-label="Filter by log level">
+        <option value="">All levels</option>
+        @foreach (var level in levels)
+        {
+            <option value="@level">@level</option>
+        }
+    </select>
+    <input @bind="sourceFilter" placeholder="Source" aria-label="Filter by source" />
+    <input @bind="correlationFilter" placeholder="Correlation ID" aria-label="Filter by correlation ID" />
+    <input type="date" @bind="dateFilter" aria-label="Filter by date" />
+    <button class="secondary" @onclick="LoadAsync">Apply</button>
+</DataTableToolbar>
+
+<div class="toolbar-actions">
+    <button class="secondary" @onclick="ClearByRetention">Clear old logs</button>
+    <button class="danger" @onclick="ClearAll">Clear all logs</button>
+</div>
+
+@if (logs.Count == 0)
+{
+    <EmptyState Icon="ℹ" Title="No logs found" Description="Adjust filters or wait for application activity." />
+}
+else
+{
+    <DataTable>
+        <thead>
+            <tr>
+                <th>When</th>
+                <th>Level</th>
+                <th>Source</th>
+                <th>Message</th>
+                <th>Correlation</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var log in logs)
+            {
+                <tr>
+                    <td class="text-muted text-sm">@log.Timestamp.UtcDateTime.ToString("MMM d, HH:mm:ss")</td>
+                    <td><StatusBadge Value="@log.Level" /></td>
+                    <td class="text-sm">@ShortSource(log.Source)</td>
+                    <td>
+                        <div class="cell-title">
+                            <span>@log.Message</span>
+                            @if (!string.IsNullOrWhiteSpace(log.Exception) || !string.IsNullOrWhiteSpace(log.DetailsJson))
+                            {
+                                <details class="row-details">
+                                    <summary>Details</summary>
+                                    @if (!string.IsNullOrWhiteSpace(log.Exception))
+                                    {
+                                        <h3>Exception</h3>
+                                        <pre class="transcript-preview">@log.Exception</pre>
+                                    }
+                                    @if (!string.IsNullOrWhiteSpace(log.DetailsJson))
+                                    {
+                                        <h3>Properties</h3>
+                                        <pre class="transcript-preview">@log.DetailsJson</pre>
+                                    }
+                                    <div class="text-muted text-sm">
+                                        Video: @(log.VideoId?.ToString() ?? "—") · Article: @(log.ArticleId?.ToString() ?? "—") · Job: @(log.JobId?.ToString() ?? "—")
+                                    </div>
+                                </details>
+                            }
+                        </div>
+                    </td>
+                    <td class="text-muted text-sm">
+                        <div>@(log.CorrelationId ?? "—")</div>
+                        @if (!string.IsNullOrWhiteSpace(log.TraceId))
+                        {
+                            <div>@log.TraceId</div>
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </DataTable>
+}
+
+@code {
+    private readonly string[] levels = ["Debug", "Information", "Warning", "Error", "Fatal"];
+    private List<EngineeringDigest.Domain.Entities.OperationalLog> logs = [];
+    private string? search;
+    private string? levelFilter;
+    private string? sourceFilter;
+    private string? correlationFilter;
+    private DateTime? dateFilter;
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        var query = Db.OperationalLogs.AsNoTracking().AsQueryable();
+        if (!string.IsNullOrWhiteSpace(levelFilter))
+        {
+            query = query.Where(log => log.Level == levelFilter);
+        }
+
+        if (!string.IsNullOrWhiteSpace(sourceFilter))
+        {
+            query = query.Where(log => log.Source != null && log.Source.Contains(sourceFilter));
+        }
+
+        if (!string.IsNullOrWhiteSpace(correlationFilter))
+        {
+            query = query.Where(log =>
+                (log.CorrelationId != null && log.CorrelationId.Contains(correlationFilter))
+                || (log.TraceId != null && log.TraceId.Contains(correlationFilter)));
+        }
+
+        if (dateFilter.HasValue)
+        {
+            var date = DateOnly.FromDateTime(dateFilter.Value);
+            var start = new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc));
+            var end = new DateTimeOffset(date.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc));
+            query = query.Where(log => log.Timestamp >= start && log.Timestamp < end);
+        }
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            query = query.Where(log =>
+                log.Message.Contains(search)
+                || (log.Source != null && log.Source.Contains(search))
+                || (log.CorrelationId != null && log.CorrelationId.Contains(search))
+                || (log.Exception != null && log.Exception.Contains(search))
+                || (log.DetailsJson != null && log.DetailsJson.Contains(search)));
+        }
+
+        logs = await query.OrderByDescending(log => log.Timestamp).Take(500).ToListAsync();
+    }
+
+    private async Task ClearByRetention()
+    {
+        var settings = await LoggingSettings.GetAsync();
+        var cutoff = settings.RetentionCutoff(DateTimeOffset.UtcNow);
+        var removed = await LogMaintenance.ClearOlderThanAsync(cutoff);
+        await LoadAsync();
+        Toast.Warning($"Removed {removed} log(s) older than {settings.RetentionDays} day(s).");
+    }
+
+    private async Task ClearAll()
+    {
+        if (!await Js.InvokeAsync<bool>("confirm", "Clear all operational logs? This cannot be undone."))
+        {
+            return;
+        }
+
+        var removed = await LogMaintenance.ClearAllAsync();
+        await LoadAsync();
+        Toast.Warning($"Removed {removed} operational log(s).");
+    }
+
+    private static string ShortSource(string? source)
+    {
+        if (string.IsNullOrWhiteSpace(source))
+        {
+            return "—";
+        }
+
+        var parts = source.Split('.');
+        return parts.Length <= 2 ? source : string.Join('.', parts.TakeLast(2));
+    }
+}

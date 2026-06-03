@@ -1,0 +1,21 @@
+<article class="stat-card">
+    <div class="stat-card__header">
+        <span>@Label</span>
+        @if (!string.IsNullOrWhiteSpace(Tone))
+        {
+            <span class="stat-card__tone">@Tone</span>
+        }
+    </div>
+    <div class="stat-card__value">@Value</div>
+    @if (!string.IsNullOrWhiteSpace(Description))
+    {
+        <p>@Description</p>
+    }
+</article>
+
+@code {
+    [Parameter, EditorRequired] public string Label { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public string Value { get; set; } = string.Empty;
+    [Parameter] public string? Description { get; set; }
+    [Parameter] public string? Tone { get; set; }
+}

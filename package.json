@@ -1,0 +1,9 @@
+{
+  "scripts": {
+    "test:e2e": "playwright test --config=playwright.config.js"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.60.0",
+    "@types/node": "^25.9.1"
+  }
+}
